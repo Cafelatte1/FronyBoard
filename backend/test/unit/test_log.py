@@ -31,8 +31,7 @@ def test_tool_calls_land_in_tools_jsonl(logs):
     async def run():
         async with Client(server.mcp, client_info=Implementation(name="codex", version="1.2")) as c:
             await c.call_tool("list_projects", {})
-            await c.call_tool("create_task", {"key": "DLY", "period": "2026Q3", "title": "t",
-                                              "content": "x" * 50})
+            await c.call_tool("create_task", {"key": "DLY", "title": "t", "content": "x" * 50})
             await c.call_tool("update_task", {"task_id": "DLY-001"})  # nothing to update
 
     anyio.run(run)
@@ -43,7 +42,9 @@ def test_tool_calls_land_in_tools_jsonl(logs):
 
     created = rows[1]
     assert created["ok"] is True and created["warnings"] == 0
+    # the period was left to the server and the id is issued by it: both logged from the answer
     assert created["project"] == "DLY" and created["period"] == "2026Q3"
+    assert created["task"] == "DLY-001"
     assert created["args"] == {"title": "t", "content_len": 50}
     assert "content" not in created["args"]
 

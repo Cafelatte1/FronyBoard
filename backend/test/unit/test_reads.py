@@ -172,13 +172,14 @@ def test_recent_activity_without_logs_is_empty(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- write echoes / roadmap meta
 
-def test_writes_echo_the_full_task_and_roadmap_hides_meta():
+def test_writes_answer_without_echoing_the_task_and_roadmap_hides_meta():
     key = bootstrap()
-    made = service.create_task(key, "2026Q3", title="t", content="body")["task"]
-    assert made["content"] == "body" and made["id"] == f"{key}-001"
-    upd = service.update_task(key, f"{key}-001", content="new body")["task"]
-    assert upd["content"] == "new body" and upd["meta"]["updated_at"]
+    made = service.create_task(key, "2026Q3", title="t", content="body")
+    assert made == {"task_id": f"{key}-001", "period": "2026Q3", "status": "todo"}
+    upd = service.update_task(key, f"{key}-001", content="new body", title="t2")
+    assert upd == {"task_id": f"{key}-001", "period": "2026Q3", "updated": ["content", "title"]}
     assert service.get_task(f"{key}-001")["task"]["content"] == "new body"
+
 
     plan = service.get_roadmap(key)["roadmap"]
     assert "meta" not in plan and "meta" not in plan["years"]["2026"]["overview"]

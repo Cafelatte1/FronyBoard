@@ -107,7 +107,7 @@ JSON documents; the schema and the rules that guard it are in
 - **Carry-over**: a task that outlives its period is not moved — recreate it in the next
   period under a new id and note the mapping in the closing retrospective.
 - **`get_status` is the whole resume** — the overview, each period's open tasks, and
-  `recent_done`: the ten most recently finished tasks with their `content`, their `check`
+  `recent_done`: the five most recently finished tasks with their `content`, their `check`
   and when they completed. What is already built is what a cold session needs most, and
   nobody makes a second call to find it (AIR-090). It is still a record of claims: the
   board says what an agent reported, the code is the evidence.
@@ -144,8 +144,8 @@ Typical flow:
 
 ```
 create_project
-→ create_task (opens the current quarter)
-→ transition_task in_progress (with branch) → ... → transition_task done
+→ create_task in_progress, branch feat/{id}/… (opens the current quarter)
+→ ... → transition_task done
 → close_period (retrospective)
 ```
 

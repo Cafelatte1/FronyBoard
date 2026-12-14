@@ -210,6 +210,10 @@ class ToolLogMiddleware:
             if isinstance(sc, dict) and "warnings" not in sc and isinstance(sc.get("result"), dict):
                 sc = sc["result"]
             warnings = len(sc.get("warnings") or []) if isinstance(sc, dict) else 0
+            if isinstance(sc, dict) and name == "create_task":
+                # the server issues the id and may default the period: log what it chose
+                line.setdefault("task", sc.get("task_id"))
+                line.setdefault("period", sc.get("period"))
             tool_call(**line, ms=ms, ok=True, warnings=warnings)
         return result
 
