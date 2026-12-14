@@ -150,15 +150,23 @@ def _activity_summary(state: ProjectState) -> dict:
             "task_counts": counts, "last_activity": last}
 
 
-def _project_entry(state: ProjectState) -> dict:
+def _project_entry(state: ProjectState, include_details: bool = True) -> dict:
     entry = _project_summary(state.key, state.roadmap)
+    if not include_details:
+        entry = {k: entry[k] for k in ("key", "name", "status")}
     entry["summary"] = _activity_summary(state)
     return entry
 
 
-def list_projects(include_archived: bool = False) -> dict:
-    projects = [_project_entry(store.load_state(key)) for key in _project_keys(include_archived)]
-    return _jsonable({"projects": projects, "data_root": str(store.data_root())})
+def list_projects(include_archived: bool = False, include_details: bool = True) -> dict:
+    """`include_details=False` is the agents' shape (AIR-101): key, name, status and the
+    summary — no description, repo, meta or data_root. The dashboard keeps the default."""
+    projects = [_project_entry(store.load_state(key), include_details)
+                for key in _project_keys(include_archived)]
+    out: dict = {"projects": projects}
+    if include_details:
+        out["data_root"] = str(store.data_root())
+    return _jsonable(out)
 
 
 def board() -> dict:
@@ -452,18 +460,35 @@ def _clean_content(value: str | None) -> str | None:
     return " ".join(value.split()) or None
 
 
+# The statuses a task may start in: create_task can open work right away (AIR-101).
+_START_STATUS = ("todo", "in_progress")
+
+
 @_locked
-def create_task(key: str, period: str, title: str, content: str | None = None,
-                tags: list[str] | None = None, depends_on: list[str] | None = None) -> dict:
+def create_task(key: str, period: str | None = None, title: str | None = None,
+                content: str | None = None, tags: list[str] | None = None,
+                depends_on: list[str] | None = None, status: str = "todo",
+                branch: str | None = None) -> dict:
+    if not title:
+        raise FronyBoardError("title is required")
+    if status not in _START_STATUS:
+        raise FronyBoardError(
+            f"create_task starts a task as todo or in_progress, got {status!r} — "
+            "transition_task handles the other statuses")
     state = store.load_state(key)
     current = current_period()
+    if period is None:
+        period = current
     opened = period not in state.periods and period == current
     if opened:
         _open(state, period)
     else:
         _require_period(state, period, f" — create_task opens only the current quarter ({current}) "
                                        "by itself; open_period opens any other")
-    task: dict = {"id": _next_task_id(state), "title": title, "status": "todo"}
+    task: dict = {"id": _next_task_id(state), "title": title, "status": status}
+    if branch:
+        # The id is issued here, so a branch named before the call writes `{id}` for it.
+        task["branch"] = branch.replace("{id}", task["id"])
     tags = _clean_tags(tags)
     if tags:
         task["tags"] = tags
@@ -475,12 +500,16 @@ def create_task(key: str, period: str, title: str, content: str | None = None,
     if content:
         task["content"] = content
     task["meta"] = store.new_meta()
+    if status == "in_progress":
+        task["meta"]["started_at"] = task["meta"]["created_at"]
+
     state.periods[period].data.setdefault("tasks", []).append(task)
     warnings = _gate(state)
     if opened:
         store.save_roadmap(state)
     store.save_period(state, period)
-    return _ok({"period": period, "task": task, **({"opened": period} if opened else {})}, warnings)
+    return _ok({"task_id": task["id"], "period": period, "status": status,
+                **({"opened": period} if opened else {})}, warnings)
 
 
 # Optional task fields; an "empty" value ("" / []) passed to update_task removes them.
@@ -519,7 +548,7 @@ def update_task(key: str, task_id: str, title: str | None = None,
     store.touch_meta(task)
     warnings = _gate(state)
     store.save_period(state, period)
-    return _ok({"period": period, "task": task}, warnings)
+    return _ok({"task_id": task_id, "period": period, "updated": sorted(changed)}, warnings)
 
 
 @_locked
@@ -584,12 +613,36 @@ def _waiting_on(t: dict, status_of) -> list[str]:
 
 def list_tasks(key: str, period: str | None = None, status: str | None = None,
                include_cancelled: bool = False, tags: list[str] | None = None,
-               updated_since: str | None = None) -> dict:
+               updated_since: str | None = None, limit: int | None = None) -> dict:
+    """Without `limit`, every matching row in period order with its meta (the dashboard).
+    With one, the agents' shape (AIR-101): newest update first, capped at `limit`, meta
+    dropped except a done row's `completed_at`, and `truncated` beside the total."""
+    if limit is not None and limit < 1:
+        raise FronyBoardError("limit must be at least 1")
     state = store.load_state(key)
     if period is not None:
         _require_period(state, period)
     results = _tasks(state, period, status, include_cancelled, tags, updated_since)
-    return _jsonable({"tasks": results, "count": len(results)})
+    if limit is None:
+        return _jsonable({"tasks": results, "count": len(results)})
+    results.sort(key=_last_touched, reverse=True)
+    rows = [_lean_row(r) for r in results[:limit]]
+    return _jsonable({"tasks": rows, "count": len(results), "truncated": len(results) > limit})
+
+
+def _last_touched(row: dict) -> tuple:
+    meta = row.get("meta") or {}
+    ts = meta.get("updated_at") or meta.get("created_at")
+    return (ts if isinstance(ts, datetime.datetime) else _EPOCH, row.get("id") or "")
+
+
+def _lean_row(row: dict) -> dict:
+    """A list_tasks row without meta; a done row keeps when it finished, as recent_done does."""
+    meta = row.get("meta") or {}
+    lean = {k: v for k, v in row.items() if k != "meta"}
+    if row.get("status") == "done" and meta.get("completed_at"):
+        lean["completed_at"] = meta["completed_at"]
+    return lean
 
 
 def _tasks(state: ProjectState, period: str | None = None, status: str | None = None,
@@ -783,8 +836,9 @@ def _activity_row(r: dict) -> dict:
     return row
 
 
-def get_status(key: str) -> dict:
-    return _jsonable(_status(store.load_state(key)))
+def get_status(key: str, recent: int | None = None) -> dict:
+    """`recent` caps `recent_done` (default RECENT_DONE, what the dashboard shows)."""
+    return _jsonable(_status(store.load_state(key), RECENT_DONE if recent is None else recent))
 
 
 _OPEN_STATUS = ("in_progress", "blocked", "todo")
@@ -817,7 +871,7 @@ def _done_task(t: dict) -> dict:
     return row
 
 
-def _recent_done(state: ProjectState) -> list[dict]:
+def _recent_done(state: ProjectState, limit: int) -> list[dict]:
     """The last finished tasks across every period, newest first. A session starting cold
     needs what is already built more than it needs the counts, and nobody makes a second
     call to find out (AIR-090)."""
@@ -825,10 +879,10 @@ def _recent_done(state: ProjectState) -> list[dict]:
             if t.get("status") == "done"]
     done.sort(key=lambda t: ((t.get("meta") or {}).get("completed_at") or _EPOCH,
                              t.get("id") or ""), reverse=True)
-    return [_done_task(t) for t in done[:RECENT_DONE]]
+    return [_done_task(t) for t in done[:limit]]
 
 
-def _status(state: ProjectState) -> dict:
+def _status(state: ProjectState, recent: int = RECENT_DONE) -> dict:
     status_of = _status_lookup(state)
     years = state.roadmap.get("years") or {}
     overview = _without_meta((years[max(years)] or {}).get("overview")) if years else None
@@ -853,7 +907,7 @@ def _status(state: ProjectState) -> dict:
         }
     return {"project": state.key, "name": state.roadmap.get("name"),
             "overview": overview, "periods": periods,
-            "recent_done": _recent_done(state)}
+            "recent_done": _recent_done(state, recent)}
 
 
 def validate(key: str) -> dict:

@@ -8,8 +8,9 @@ from conftest import bootstrap
 
 def test_full_lifecycle():
     key = bootstrap()
-    task = service.create_task(key, "2026Q3", title="Login flow",
-                               content="google login, terms gate")["task"]
+    made = service.create_task(key, "2026Q3", title="Login flow",
+                               content="google login, terms gate")
+    task = service.get_task(made["task_id"])["task"]
     assert task["id"] == "DLY-001"
     assert task["status"] == "todo"
 
@@ -56,8 +57,7 @@ def test_task_ids_are_global_sequence_across_periods():
     service.create_task(key, "2026Q3", title="b")
     service.upsert_milestone(key, "2026", "Q4", goal="v2", status="planned")
     service.open_period(key, "2026Q4")
-    task = service.create_task(key, "2026Q4", title="c")["task"]
-    assert task["id"] == "DLY-003"
+    assert service.create_task(key, "2026Q4", title="c")["task_id"] == "DLY-003"
 
 
 def test_invalid_mutations_are_rejected_and_not_written(data_root):
@@ -102,7 +102,8 @@ def test_update_task_empty_value_removes_optional_field():
     key = bootstrap()
     service.create_task(key, "2026Q3", title="x", content="a note")
     service.update_task(key, "DLY-001", branch="feat/DLY-001/x")
-    task = service.update_task(key, "DLY-001", content="", branch="")["task"]
+    service.update_task(key, "DLY-001", content="", branch="")
+    task = service.get_task("DLY-001")["task"]
     assert "content" not in task and "branch" not in task
     assert "content" not in service.list_tasks(key)["tasks"][0]  # gone from the file too
     with pytest.raises(service.FronyBoardError, match="missing title"):
@@ -111,8 +112,8 @@ def test_update_task_empty_value_removes_optional_field():
 
 def test_tags_are_cleaned_and_filterable():
     key = bootstrap()
-    task = service.create_task(key, "2026Q3", title="drawer",
-                               tags=[" frontend ", "ui", "frontend", ""])["task"]
+    service.create_task(key, "2026Q3", title="drawer", tags=[" frontend ", "ui", "frontend", ""])
+    task = service.get_task("DLY-001")["task"]
     assert task["tags"] == ["frontend", "ui"]          # trimmed, de-duplicated, order kept
     service.create_task(key, "2026Q3", title="gate", tags=["backend", "ui"])
     service.create_task(key, "2026Q3", title="plain")
@@ -127,18 +128,18 @@ def test_tags_are_cleaned_and_filterable():
 def test_update_task_replaces_the_whole_tag_list():
     key = bootstrap()
     service.create_task(key, "2026Q3", title="x", tags=["bug"])
-    task = service.update_task(key, "DLY-001", tags=["infra", "bug"])["task"]
-    assert task["tags"] == ["infra", "bug"]
-    task = service.update_task(key, "DLY-001", tags=[])["task"]
-    assert "tags" not in task
+    service.update_task(key, "DLY-001", tags=["infra", "bug"])
+    assert service.get_task("DLY-001")["task"]["tags"] == ["infra", "bug"]
+    service.update_task(key, "DLY-001", tags=[])
+    assert "tags" not in service.get_task("DLY-001")["task"]
     assert "tags" not in service.list_tasks(key)["tasks"][0]   # gone from the file too
 
 
 def test_depends_on_points_at_predecessors():
     key = bootstrap()
     service.create_task(key, "2026Q3", title="first")
-    task = service.create_task(key, "2026Q3", title="second",
-                               depends_on=[" DLY-001 ", "DLY-001"])["task"]
+    service.create_task(key, "2026Q3", title="second", depends_on=[" DLY-001 ", "DLY-001"])
+    task = service.get_task("DLY-002")["task"]
     assert task["depends_on"] == ["DLY-001"]               # trimmed, de-duplicated
 
     rows = {t["id"]: t for t in service.list_tasks(key)["tasks"]}
@@ -150,8 +151,8 @@ def test_depends_on_points_at_predecessors():
     rows = {t["id"]: t for t in service.list_tasks(key)["tasks"]}
     assert "waiting_on" not in rows["DLY-002"]          # predecessor finished
 
-    task = service.update_task(key, "DLY-002", depends_on=[])["task"]
-    assert "depends_on" not in task
+    service.update_task(key, "DLY-002", depends_on=[])
+    assert "depends_on" not in service.get_task("DLY-002")["task"]
     assert "depends_on" not in service.list_tasks(key)["tasks"][1]   # gone from the file too
 
 
@@ -173,9 +174,8 @@ def test_depends_on_crosses_projects():
     bootstrap("DLY")
     bootstrap("FAU")
     service.create_task("FAU", "2026Q3", title="auth")
-    task = service.create_task("DLY", "2026Q3", title="use auth",
-                               depends_on=["FAU-001"])["task"]
-    assert task["depends_on"] == ["FAU-001"]
+    service.create_task("DLY", "2026Q3", title="use auth", depends_on=["FAU-001"])
+    assert service.get_task("DLY-001")["task"]["depends_on"] == ["FAU-001"]
     assert service.list_tasks("DLY")["tasks"][0]["waiting_on"] == ["FAU-001"]
 
     service.transition_task("FAU", "FAU-001", "in_progress")
@@ -244,16 +244,18 @@ def test_lifecycle_timestamps():
 
 def test_create_task_needs_nothing_but_an_open_period():
     key = bootstrap()
-    task = service.create_task(key, "2026Q3", title="straight after open_period")["task"]
-    assert task == {"id": "DLY-001", "title": "straight after open_period", "status": "todo",
-                    "meta": task["meta"]}
+    service.create_task(key, "2026Q3", title="straight after open_period")
+    task = service.get_task("DLY-001")["task"]
+    assert task == {"period": "2026Q3", "id": "DLY-001", "title": "straight after open_period",
+                    "status": "todo", "meta": task["meta"]}
 
 
 def test_create_task_opens_the_current_quarter_without_a_plan():
     """AIR-095: a bare project takes a task — no overview, no milestone, no open_period."""
     service.create_project("NEW")
     created = service.create_task("NEW", "2026Q3", title="first")
-    assert created["opened"] == "2026Q3" and created["task"]["id"] == "NEW-001"
+    assert created["opened"] == "2026Q3" and created["task_id"] == "NEW-001"
+
     period = service.get_status("NEW")["periods"]["2026Q3"]
     assert period["goal"] is None and period["milestone_status"] == "active"
     assert "opened" not in service.create_task("NEW", "2026Q3", title="second")

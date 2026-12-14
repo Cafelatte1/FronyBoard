@@ -219,7 +219,8 @@ def _check_period(state: ProjectState, name: str, status: str | None, task_id_re
             if "\n" in value or "\r" in value:
                 r.err(f"{where}: {field} must be a single line")
             if len(value) > MAX_CONTENT:
-                r.err(f"{where}: {field} is longer than {MAX_CONTENT} characters")
+                r.err(f"{where}: {field} is {len(value)} characters, over the {MAX_CONTENT} limit"
+                      f" — shorten it by {len(value) - MAX_CONTENT} and call again")
         _check_meta(t, where, r)
 
 

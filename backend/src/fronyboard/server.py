@@ -20,20 +20,52 @@ Register a remote server in Claude Code:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
+from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import Field
 
 from . import auth, fauth, log, service, store, web
 
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
+# A one-line note (content / check). maxLength is a hint in the schema only: pydantic does
+# not enforce it, so an overlong note reaches validation and the agent gets its message,
+# which says by how much to cut (AIR-101).
+Note = Annotated[str | None, Field(json_schema_extra={"maxLength": 300})]
+
+
+class ProjectAliasMiddleware:
+    """Agents often pass the project key as `project`. On a tool whose schema has `key`, a
+    call without one gets `project` renamed to `key` before argument validation — and
+    before ToolLogMiddleware, so the log line still records the project (AIR-101)."""
+
+    _keyed: set[str] | None = None
+
+    async def __call__(self, ctx, call_next):
+        if ctx.method == "tools/call":
+            params = ctx.params or {}
+            args = params.get("arguments") or {}
+            if "project" in args and "key" not in args:
+                if ProjectAliasMiddleware._keyed is None:
+                    ProjectAliasMiddleware._keyed = {
+                        t.name for t in await mcp.list_tools()
+                        if "key" in (t.input_schema.get("properties") or {})}
+                if params.get("name") in ProjectAliasMiddleware._keyed:
+                    args = dict(args)
+                    args["key"] = args.pop("project")
+                    ctx = dataclasses.replace(ctx, params={**params, "arguments": args})
+        return await call_next(ctx)
+
+
 # Clients keep only so much of the instructions (ChatGPT weighs ~512 characters, Claude Code
 # cuts at 2KB), so they say what the server is for and point at help; the guide is HELP.
 mcp = MCPServer(
     "fronyboard",
-    middleware=[log.ToolLogMiddleware()],
+    middleware=[ProjectAliasMiddleware(), log.ToolLogMiddleware()],
     instructions=(
         "FronyBoard is a project tracker for AI agents: plans, tasks and retrospectives live in its store, never as files in the repo. "
         "A codebase names its project key in a `## FronyBoard` section of its CLAUDE.md; without one it is not tracked, so do not ask for a key. "
@@ -52,12 +84,12 @@ The codebase declares its project key in a `## FronyBoard` section of its CLAUDE
 
 ## A session is two calls, not a conversation
 
-Call get_status once when you start on a project: the year's overview, each period's goal, every open task, and the last ten finished ones with the check that proved each. Do not poll it again. Then create_task / transition_task as the work actually changes state. Every call is a full turn for you, so no second read unless the board itself is the subject.
+Call get_status once when you start on a project: the year's overview, each period's goal, every open task, and the last five finished ones with the check that proved each. Do not poll it again. Then create_task / transition_task as the work actually changes state. Every call is a full turn for you, so no second read unless the board itself is the subject.
 
 ## Tasks
 
-- One task per branch-sized piece of work; trivial fixes need none. Create it yourself when you start such work, before the first edit — there is no one to ask.
-- Move it to in_progress with the branch name (`feat/DLY-042/short-desc`; the id is the only link between FronyBoard and the codebase), and to done when the work is merged. If you cannot observe the merge, ask the user first.
+- One task per branch-sized piece of work; trivial fixes need none. Create it yourself when you start such work, before the first edit — there is no one to ask. `period` is optional: it defaults to the current quarter.
+- Work that starts now can be created already in_progress with its branch in one call (create_task with `status='in_progress'` and `branch='feat/{id}/short-desc'` — the server fills in the id); otherwise move it to in_progress with transition_task when work starts. The branch name (`feat/DLY-042/short-desc`) carries the id, the only link between FronyBoard and the codebase. Move the task to done when the work is merged. If you cannot observe the merge, ask the user first.
 - A task carries two one-line notes of at most 300 characters, written at different moments and answering different questions. `content`, at create time: **why** this task exists — the pressure that made it necessary, or the scope you deliberately left out. The approach you choose is decided during the work and belongs in the commit, not here. `check`, required when you finish it: **what proves it done** — the command you ran and what it printed, or the observable a reader can go and see. Do not restate the title in either.
 - `depends_on` lists the earlier tasks this one builds on (other projects allowed). It points backwards only, and it is a pointer, not a lock: nothing is ever blocked.
 
@@ -82,10 +114,10 @@ Task titles, content and check are English. Planning prose people read on the da
 | `transition_task` | Work starts, finishes (with `check`), stalls (blocked) or is dropped (cancelled, with `reason`) |
 | `update_task` | A task's title, note, branch, tags or `depends_on` change — never its status |
 | `get_task` | You know the id and need the whole record |
-| `list_tasks` | Finished, cancelled or tagged tasks, or a closed period's |
+| `list_tasks` | Finished, cancelled or tagged tasks, or a closed period's — the newest 5 unless `limit` is given |
 | `search_tasks` | A word from a task, across every project |
 | `recent_activity` | What changed recently and who did it |
-| `list_projects` | Which projects exist, with a summary of each |
+| `list_projects` | Which projects exist, with a summary of each; `include_details` adds description, repo and timestamps |
 | `create_project` | Register a codebase, once |
 | `update_project` | Rename, re-describe, pause or archive a project |
 | `get_roadmap` | The plan as written: yearly overviews and quarterly milestones |
@@ -150,17 +182,18 @@ def update_project(key: str, name: str | None = None, description: str | None = 
 
 
 @mcp.tool()
-def list_projects(include_archived: bool = False) -> dict:
+def list_projects(include_archived: bool = False, include_details: bool = False) -> dict:
     """Use it when the user asks which projects are tracked (project list, which boards exist).
 
-    List every project (key, name, description, repo, status, meta) — how to find out
-    which keys exist. Archived ones are left out unless `include_archived` is set.
+    List every project (key, name, status) — how to find out which keys exist. Archived
+    ones are left out unless `include_archived` is set; `include_details` adds each
+    project's description, repo and timestamps (`meta`) and the server's data root.
 
     Each entry carries a `summary`: its open periods, task counts by status and
     `last_activity` (the newest task update). No milestones or task detail: get_roadmap
     for the plan, get_status for per-period progress, list_tasks for the tasks.
     """
-    return service.list_projects(include_archived)
+    return service.list_projects(include_archived, include_details)
 
 
 @mcp.tool()
@@ -262,45 +295,42 @@ def get_retrospective(key: str, period: str) -> dict:
 
 
 @mcp.tool()
-def create_task(key: str, period: str, title: str, content: str | None = None,
-                tags: list[str] | None = None, depends_on: list[str] | None = None) -> dict:
+def create_task(key: str, title: str, period: str | None = None, content: Note = None,
+                tags: list[str] | None = None, depends_on: list[str] | None = None,
+                status: str = "todo", branch: str | None = None) -> dict:
     """Use it when you start a piece of work or the user asks to add one (add a task, new to-do).
 
-    Create a task — one issue/branch-sized unit of work — with status todo.
+    Create a task — one branch-sized unit of work. Returns its id (project-global, never
+    reused), period and status, plus `opened` when the quarter was opened for it.
 
-    The id is assigned from the project-global sequence and never reused. `period` is
-    YYYYQn: the current quarter (in the server's time zone) opens by itself if it is not
-    open yet, and the answer then carries `opened`; any other quarter must already be open
-    (open_period). Nothing else — no overview, no milestone — has to exist first.
+    `period` is YYYYQn and defaults to the current quarter, which opens by itself; any other
+    quarter must already be open (open_period).
 
-    `title` is a short English imperative ("Add multi-select status filter") — it is what
-    every reader sees, so it has to say the whole thing.
+    `title` is a short English imperative that says the whole thing ("Add multi-select
+    status filter").
 
-    `content` is optional: one line, at most 300 characters, English. It answers **why this
-    task exists** — the pressure that made it necessary, or the scope you deliberately left
-    out. It is written now, before the work, so it cannot describe the approach or the
-    result: the approach you choose, and why, goes in the commit; what proves the work done
-    is `check`, which transition_task takes when you finish. Do not restate the title here:
-    a note that only rephrases it tells the next agent nothing. Line breaks are folded into
-    spaces; a longer text is rejected, not cut.
+    `content` is optional: one line, at most 300 characters, English, answering **why this
+    task exists** — the pressure behind it or the scope deliberately left out. Not the
+    approach (that goes in the commit), not the proof (that is `check`, at transition_task),
+    not the title again. A longer text is rejected, not cut.
 
-    `tags` are free-form labels ("frontend", "bug", "infra"): up to 8 per task, 24
-    characters each, no commas. Reuse the wording already in use on the project
-    (list_tasks shows it) instead of coining a new spelling for the same thing.
+    `status` is todo (default) or in_progress: to start the work in the same call, pass
+    in_progress with the `branch` name, writing `{id}` where the new id goes
+    (`feat/{id}/short-desc`).
 
-    `depends_on` lists the task ids this one builds on — the *earlier* work whose result it
-    needs, or the task that handed it this scope. Full ids, other projects allowed. It
-    points backwards only: there is no forward list, so a task never has to be updated
-    because a later one appeared. It is a pointer, not a lock — nothing is blocked, and
-    `list_tasks` / `get_status` merely flag the entries not yet done as `waiting_on`.
+    `tags` are free-form labels (up to 8, 24 characters each, no commas); reuse the
+    project's existing wording.
+
+    `depends_on` lists the earlier task ids this one builds on (other projects allowed). It
+    points backwards only and is a pointer, not a lock: nothing is blocked.
     """
-    return service.create_task(key, period, title, content, tags, depends_on)
+    return service.create_task(key, period, title, content, tags, depends_on, status, branch)
 
 
 @mcp.tool()
-def update_task(task_id: str, title: str | None = None, content: str | None = None,
+def update_task(task_id: str, title: str | None = None, content: Note = None,
                 branch: str | None = None, tags: list[str] | None = None,
-                depends_on: list[str] | None = None, check: str | None = None,
+                depends_on: list[str] | None = None, check: Note = None,
                 key: str | None = None) -> dict:
     """Use it when a task's title, note, branch, tags or links change (edit a task).
 
@@ -314,6 +344,7 @@ def update_task(task_id: str, title: str | None = None, content: str | None = No
 
     Omitted fields are left as they are. To remove an optional field pass an empty value:
     `content=""`, `branch=""`, `tags=[]`, `depends_on=[]`, `check=""` (title cannot be removed).
+    The answer lists the fields that changed in `updated`.
 
     `task_id` is the full id including the project prefix, e.g. DLY-042 — the project
     is derived from that prefix, so `key` may be omitted (if given it must match).
@@ -324,29 +355,22 @@ def update_task(task_id: str, title: str | None = None, content: str | None = No
 
 @mcp.tool()
 def transition_task(task_id: str, status: str, branch: str | None = None,
-                    reason: str | None = None, check: str | None = None,
+                    reason: str | None = None, check: Note = None,
                     key: str | None = None) -> dict:
     """Use it when work starts, finishes, stalls or is dropped (start, finish, block or cancel a task).
 
-    Move a task to a new status: todo | in_progress | done | blocked | cancelled. The
-    only tool that changes status — title, content and tags are update_task.
-
-    `task_id` is the full id, e.g. DLY-042; the project is derived from that prefix, so
-    `key` may be omitted (if given it must match). Call when work starts (in_progress,
-    ideally with the branch name) and when it finishes (done); the server stamps
-    started_at and completed_at itself.
+    Move a task to todo | in_progress | done | blocked | cancelled — the only tool that
+    changes status. `task_id` is the full id (DLY-042); `key` may be omitted (if given it
+    must match the prefix). Pass the branch name when work starts; the server stamps
+    started_at and completed_at.
 
     `done` requires `check`: one line, at most 300 characters, saying **what proves the work
-    done** — the command you ran and what it printed ("uv run pytest -q: 96 passed"), or the
-    observable a reader can go and see ("GET /healthz returns 200 on the deployed host").
-    You are the only one who can write it; by the next session the run is gone and all that
-    is left is your word. A restatement of the title proves nothing, so do not write one.
-    get_status shows it beside the finished task, and reopening a task drops it.
+    done** — the command you ran and what it printed ("uv run pytest -q: 96 passed"), or an
+    observable a reader can go and see. Not a restatement of the title. Reopening a task
+    drops it.
 
-    `cancelled` is the soft delete — there is no hard one: the record is kept but hidden
-    from queries by default, and `reason` is required. Use blocked for work that may
-    resume, cancelled for work that will not happen. Transitioning a cancelled task to
-    any other status restores it.
+    `cancelled` is the soft delete and requires `reason`; use blocked for work that may
+    resume. Moving a cancelled task to any other status restores it.
     """
     return service.transition_task(service.resolve_key(key, task_id), task_id,
                                    status, branch, reason, check)
@@ -355,7 +379,7 @@ def transition_task(task_id: str, status: str, branch: str | None = None,
 @mcp.tool()
 def list_tasks(key: str, period: str | None = None, status: str | None = None,
                include_cancelled: bool = False, tags: list[str] | None = None,
-               updated_since: str | None = None) -> dict:
+               updated_since: str | None = None, limit: int = 5) -> dict:
     """Use it when the user asks for finished, cancelled or tagged work, or a past quarter's (done work, tasks by tag).
 
     List one project's tasks, optionally narrowed by period, status, tags or recency.
@@ -370,8 +394,12 @@ def list_tasks(key: str, period: str | None = None, status: str | None = None,
     "7d") or ISO timestamp. A row carries `waiting_on` (the ids from its `depends_on` not yet
     done) only when there are any. Cancelled tasks are excluded unless `include_cancelled`
     is set or `status` is 'cancelled'.
+
+    Rows come newest update first, without timestamps except a done row's `completed_at`.
+    `limit` (default 5) caps the rows while `count` reports the total and `truncated` says
+    whether more matched.
     """
-    return service.list_tasks(key, period, status, include_cancelled, tags, updated_since)
+    return service.list_tasks(key, period, status, include_cancelled, tags, updated_since, limit)
 
 
 @mcp.tool()
@@ -383,7 +411,7 @@ def get_status(key: str) -> dict:
     and status (a period without a milestone has no goal and reports active while open, done
     once closed), task counts by status, whether it is closed, and `open_tasks` — every
     todo / blocked / in_progress task with its title, tags, branch, one-line content and
-    `waiting_on`; and `recent_done` — the ten most recently finished tasks across every period, newest
+    `waiting_on`; and `recent_done` — the five most recently finished tasks across every period, newest
     first, each with its content, its `check` and when it completed. Closed periods are
     included.
 
@@ -394,7 +422,7 @@ def get_status(key: str) -> dict:
 
     Call it once at the start of a session; there is nothing to poll for afterwards.
     """
-    return service.get_status(key)
+    return service.get_status(key, recent=5)
 
 
 @mcp.tool()

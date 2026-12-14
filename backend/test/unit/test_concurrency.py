@@ -14,7 +14,8 @@ def test_parallel_create_task_yields_unique_sequential_ids():
             lambda i: service.create_task(key, "2026Q3", title=f"task {i}"),
             range(10)))
 
-    ids = sorted(r["task"]["id"] for r in results)
+    ids = sorted(r["task_id"] for r in results)
+
     assert ids == [f"DLY-{n:03d}" for n in range(1, 11)]
     assert service.list_tasks(key)["count"] == 10
 
