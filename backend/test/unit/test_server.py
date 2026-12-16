@@ -108,7 +108,7 @@ def test_create_task_without_period_uses_the_current_quarter():
     service.create_project("NEW")
     is_error, out = _call("create_task", {"key": "NEW", "title": "first"})
     assert not is_error
-    assert out == {"task_id": "NEW-001", "period": "2026Q3", "status": "todo", "opened": "2026Q3"}
+    assert out == {"task_id": "NEW-001", "period": "2026Q3", "status": "todo"}
 
 
 def test_create_task_can_start_the_work_in_the_same_call():
@@ -185,7 +185,7 @@ def test_list_tasks_returns_the_newest_five_without_meta():
     is_error, out = _call("list_tasks", {"key": key, "limit": 10})
     assert out["count"] == 7 and out["truncated"] is False and len(out["tasks"]) == 7
 
-    full = service.list_tasks(key)       # the dashboard's shape is unchanged
+    full = service.list_tasks(key)       # the full shape, without a limit, is unchanged
     assert [t["id"] for t in full["tasks"]] == [f"DLY-{n:03d}" for n in range(1, 8)]
     assert "truncated" not in full and all("meta" in t for t in full["tasks"])
 
@@ -199,17 +199,15 @@ def test_list_projects_is_lean_unless_details_are_asked_for():
     assert "data_root" in full
     entry = full["projects"][0]
     assert entry["description"] == "a board" and entry["repo"] == "o/new" and entry["meta"]
-    assert service.list_projects() == full   # the dashboard keeps every field
 
 
-def test_get_status_shows_five_finished_tasks_to_agents_and_ten_to_the_dashboard():
+def test_get_status_shows_five_finished_tasks():
     key = bootstrap()
     for n in range(1, 13):
         service.create_task(key, "2026Q3", title=f"t{n}")
         service.transition_task(key, f"DLY-{n:03d}", "done", check="ok")
     _, out = _call("get_status", {"key": key})
     assert len(out["recent_done"]) == 5
-    assert len(service.get_status(key)["recent_done"]) == 10
 
 
 def test_project_is_accepted_for_key(tmp_path, monkeypatch):
@@ -219,7 +217,7 @@ def test_project_is_accepted_for_key(tmp_path, monkeypatch):
     try:
         key = bootstrap()
         is_error, out = _call("get_status", {"project": key})
-        assert not is_error and out["project"] == key
+        assert not is_error and out["key"] == key
         is_error, out = _call("create_task", {"project": key, "title": "x"})
         assert not is_error and out["task_id"] == "DLY-001"
         # an explicit key wins; `project` then stays an unknown argument
@@ -234,3 +232,17 @@ def test_project_is_accepted_for_key(tmp_path, monkeypatch):
     assert rows[0]["tool"] == "get_status" and rows[0]["project"] == key
     assert "project" not in rows[0]["args"]
 
+
+def test_planning_tools_are_gone_and_summarize_work_is_listed():
+    tools = _tools()
+    for name in ("get_roadmap", "set_overview", "set_check", "upsert_milestone",
+                 "open_period", "close_period", "get_retrospective"):
+        assert name not in tools, name
+    assert "summarize_work" in tools
+    assert set(tools["search_tasks"].input_schema["properties"]) >= {"period", "tag"}
+    assert set(tools["summarize_work"].input_schema["properties"]) ==         {"period", "since", "until", "key", "tag", "titles"}
+
+
+def test_summarize_work_error_says_what_to_drop():
+    is_error, msg = _call("summarize_work", {"period": "2026Q3", "since": "2026-07-01"})
+    assert is_error and "drop period" in msg and "drop since/until" in msg

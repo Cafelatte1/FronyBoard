@@ -43,10 +43,10 @@ def test_middleware_protects_only_listed_prefixes(fake_fauth):
     protected = ("/mcp", "/api")
     assert _run_middleware([], path="/", protected=protected)[0] == 200
     assert _run_middleware([], path="/assets/app.js", protected=protected)[0] == 200
-    assert _run_middleware([], path="/api/projects", protected=protected)[0] == 401
+    assert _run_middleware([], path="/api/server", protected=protected)[0] == 401
     assert _run_middleware([], path="/mcp", protected=protected)[0] == 401
-    assert _run_middleware([], path="/api/login", protected=protected,
-                           open_paths=("/api/login",))[0] == 200
+    assert _run_middleware([], path="/api/open", protected=protected,
+                           open_paths=("/api/open",))[0] == 200
 
 
 def test_middleware_answers_503_when_fauth_is_down(fake_fauth):
@@ -62,7 +62,7 @@ def test_401_on_mcp_advertises_resource_metadata(fake_fauth):
     assert status == 401
     assert headers["www-authenticate"] == f'Bearer resource_metadata="{url}"'
     # only /mcp carries the pointer — an /api 401 does not
-    status, headers, _ = _run_middleware([], path="/api/projects", resource_metadata_url=url)
+    status, headers, _ = _run_middleware([], path="/api/server", resource_metadata_url=url)
     assert status == 401 and "www-authenticate" not in headers
 
 
@@ -86,15 +86,6 @@ def test_hosted_stack_serves_its_own_resource_metadata(fake_fauth):
 def test_public_url_without_public_auth_url_is_refused():
     with pytest.raises(SystemExit):
         server.build_app("0.0.0.0", public_url="https://board.frony.app")
-
-
-def test_session_tokens_pass_middleware_locally_until_dropped(fake_fauth):
-    fake_fauth.down = True  # sessions never touch FronyAuth
-    token = auth.create_session()
-    assert auth.verify_session(token)
-    assert _run_middleware(_bearer(token))[0] == 200
-    auth.drop_session(token)
-    assert _run_middleware(_bearer(token))[0] == 503  # falls through to fauth, which is down
 
 
 # -- fauth client: cache and outage behaviour ------------------------------------

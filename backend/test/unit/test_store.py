@@ -93,6 +93,6 @@ def test_migrate_yaml_copies_the_tree_and_leaves_it_alone(tmp_path):
     report = store.migrate_yaml()
     assert report["periods"] == 1
     assert service.get_task("DLY-001")["task"]["content"] == "one then two"
-    assert service.get_status("DLY")["periods"]["2026Q3"]["task_counts"] == {"todo": 1}
+    assert service.get_status("DLY")["task_counts"] == {"todo": 1}
     assert service.validate("DLY")["ok"]
     assert (src / "roadmap.yaml").is_file() and (src / "2026Q3.yaml").is_file()  # backup untouched

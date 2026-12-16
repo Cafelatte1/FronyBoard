@@ -15,20 +15,19 @@ machine, every other device a client. Nothing here is needed for the stdio insta
 - **MCP over streamable HTTP** on `:8642` (`/mcp`), so several machines share one
   board. Every request carries a bearer token: an API key per device, or an OAuth
   access token for hosted apps.
-- **The dashboard** at `http://<server>:8642/` — the human-facing, read-only view of
-  the same data (yearly overview, milestones, the task table;
-  click a row for the full record). It signs in with a dashboard login; writes still
-  go only through the MCP tools.
+- **`GET /api/server`** — a version / health probe behind the same bearer key, for
+  deploy checks and `scripts\configure_mcp_settings.ps1`. There is no dashboard: every
+  record is read and written through the MCP tools.
 - **Authentication delegated to FronyAuth** — a separate service
-  ([project-auth](https://github.com/Cafelatte1/project-auth)) that issues API keys and
-  the dashboard login for every Frony service and verifies each token through
-  introspection. `serve` needs `FRONY_AUTH_URL` (default `http://127.0.0.1:8640`) and
-  its own key in `FRONY_SERVICE_KEY`; without a reachable FronyAuth every request
-  answers 503. Every credential — API keys, the dashboard login, OAuth clients and
-  tokens — belongs to FronyAuth; FronyBoard never judges one itself.
-- **Local mode** — `fronyboard serve --local` skips all of the above: loopback only, no
-  FronyAuth, no credentials, the dashboard opens without a login. One person, one machine;
-  when a second device should see the board, run the normal mode.
+  ([project-auth](https://github.com/Cafelatte1/project-auth)) that issues API keys for
+  every Frony service and verifies each token through introspection. `serve` needs
+  `FRONY_AUTH_URL` (default `http://127.0.0.1:8640`) and its own key in
+  `FRONY_SERVICE_KEY`; without a reachable FronyAuth every request answers 503. Every
+  credential — API keys, FronyAuth's own login, OAuth clients and tokens — belongs to
+  FronyAuth; FronyBoard never judges one itself.
+- **Local mode** — `fronyboard serve --local` skips all of the above: MCP on the loopback
+  interface only, no FronyAuth, no credentials. One person, one machine; when a second
+  device should share the board, run the normal mode.
 
 ```mermaid
 flowchart LR
@@ -40,7 +39,6 @@ flowchart LR
         end
         pc1["Dev PC<br>Claude Code"] -->|"MCP · Bearer API key"| serve
         pc2["Laptop<br>Claude Code"] -->|"MCP · Bearer API key"| serve
-        browser["Any browser<br>FronyBoard dashboard"] -->|"dashboard login"| serve
     end
     gh["GitHub<br>release tag vX.Y.Z"]
     pc1 -.->|"git push --tags"| gh
@@ -70,12 +68,12 @@ as `<server>` — only your enrolled devices can reach it, from anywhere.
    ```
 
    Install FronyAuth next to it the same way (`git checkout vX.Y.Z`, `uv sync` in
-   its checkout), then issue keys and the dashboard login there:
+   its checkout), then issue the keys and FronyAuth's login there:
 
    ```powershell
    uv run fauth keygen <client-pc-name>  # once per client PC — the key prints once, save it
    uv run fauth keygen FronyBoard        # the server's own key -> FRONY_SERVICE_KEY
-   uv run fauth admin <username>         # dashboard login (prompts for a password)
+   uv run fauth admin <username>         # FronyAuth's login, for the hosted apps' approval page
    ```
 
    A fresh machine bootstraps ssh, git and uv with `scripts\bootstrap-server.ps1`
@@ -85,8 +83,8 @@ as `<server>` — only your enrolled devices can reach it, from anywhere.
    `scripts\register-task.ps1` from an elevated PowerShell. It creates the
    "FronyBoard Server" task (at startup, as SYSTEM) that runs the launcher. The
    launcher pins `AIRA_DATA_DIR` because SYSTEM's `%LOCALAPPDATA%` is the system
-   profile, and sets `FRONYBOARD_TZ` so the dashboard shows the server's zone and
-   `create_task` opens that zone's current quarter.
+   profile, and sets `FRONYBOARD_TZ` so `create_task` and `summarize_work` use that
+   zone's current quarter and calendar dates.
    [operations](operations.md), First-time setup, has the details.
 4. To update: cut a release on a dev PC (`git tag -a vX.Y.Z; git push --tags`), then
    on the server run `powershell -NoProfile -File scripts\deploy.ps1 -Tag vX.Y.Z` — it
@@ -113,9 +111,9 @@ Code, Codex CLI and Claude Desktop — and re-run it later to rotate the key (no
 `-ApiKey` reuses the configured one).
 
 Keys are stored hashed in FronyAuth's registry, one key per device shared by every
-Frony service on that machine; revoke one from the dashboard's Settings screen or
-with `fauth`. Key management always needs the dashboard login — an API key cannot
-issue or revoke keys.
+Frony service on that machine. They are issued and revoked only on the FronyAuth
+server, with `fauth keygen <name>` and `fauth revoke <name>`; an API key cannot issue
+or revoke keys.
 
 ## Hosted clients (Claude / ChatGPT apps)
 
@@ -134,25 +132,6 @@ uv run fronyboard serve
 With both set the server publishes its OAuth resource metadata at
 `/.well-known/oauth-protected-resource/mcp` (open, no credential) and a 401 on
 `/mcp` points there. Add `https://board.frony.app/mcp` as a custom connector in
-the app; the approval page asks for the dashboard login. Access tokens last 24
+the app; the approval page asks for FronyAuth's login (`fauth admin`). Access tokens last 24
 hours and refresh silently for 90 days; API keys keep working unchanged. The
 public layout and the OAuth flow are in [operations](operations.md), "Hosted MCP clients".
-
-## Dashboard
-
-Served by the same process at `http://<server>:8642/`. Sessions live in server
-memory, so a restart signs everyone out. The Settings screen lists, issues and
-revokes API keys (dashboard login required).
-
-The dashboard source is `frontend/` (React + Vite); its build output
-`frontend/dist` is committed on purpose, so the server needs no Node toolchain —
-`git pull` is enough. After changing the frontend:
-
-```powershell
-cd frontend
-npm install
-npm run build     # refresh frontend/dist, then commit it
-```
-
-`npm run dev` starts a dev server that proxies `/api` to a locally running
-`fronyboard serve` (override the target with `AIRA_API=http://<server>:8642`).

@@ -2,11 +2,13 @@
 
 Validation runs as a gate before every mutation is persisted (errors block the
 write) and is also exposed as the `validate` tool. Checks: required fields,
-status enums, milestone <-> period consistency,
-id formats, global task-id uniqueness, meta timestamp shape (naive UTC) and
+status enums, id formats, global task-id uniqueness, meta timestamp shape (naive UTC) and
 ordering (updated_at >= created_at), task content and check shape (one line, length-capped),
 and the task `depends_on` list (id shape, no
 self/duplicate, same-project ids exist, no cycle).
+
+Roadmap `years` (overviews, milestones) and period `result`s written by versions before
+AIR-102 stay in the store but are no longer read, so nothing here checks them.
 """
 
 from __future__ import annotations
@@ -16,9 +18,7 @@ import re
 
 from .store import MAX_CONTENT, ProjectState
 
-MILESTONE_STATUS = {"planned", "active", "done"}
 TASK_STATUS = {"todo", "in_progress", "done", "blocked", "cancelled"}
-QUARTER_KEY = re.compile(r"^Q[1-4]$")
 PERIOD_NAME = re.compile(r"^\d{4}Q[1-4]$")
 PROJECT_KEY = re.compile(r"^[A-Z]{2,5}$")
 PROJECT_STATUS = {"active", "paused", "archived"}
@@ -104,12 +104,12 @@ def _check_meta(record: dict, where: str, r: Report) -> None:
         r.err(f"{where}: meta.updated_at < meta.created_at")
 
 
-def _check_roadmap(state: ProjectState, r: Report) -> dict[str, str]:
-    """Validate roadmap and return {period folder name: milestone status}."""
+def _check_roadmap(state: ProjectState, r: Report) -> None:
+    """Validate the project record's own fields."""
     roadmap = state.roadmap
     if not isinstance(roadmap, dict):
         r.err("roadmap: top-level map required")
-        return {}
+        return
     key = roadmap.get("key")
     if not isinstance(key, str) or not PROJECT_KEY.fullmatch(key):
         r.err(f"roadmap: key must be 2-5 uppercase letters ({key!r})")
@@ -123,59 +123,12 @@ def _check_roadmap(state: ProjectState, r: Report) -> dict[str, str]:
     if roadmap.get("meta") is not None:  # projects created before v0.6 carry no meta
         _check_meta(roadmap, "roadmap", r)
 
-    years = roadmap.get("years")
-    if years is None:
-        return {}
-    if not isinstance(years, dict):
-        r.err("roadmap: years must be a map")
-        return {}
-
-    expected: dict[str, str] = {}
-    for year, ydata in years.items():
-        where = f"roadmap years.{year}"
-        if not re.fullmatch(r"\d{4}", str(year)):
-            r.err(f"{where}: year key must be a 'YYYY' string")
-        overview = (ydata or {}).get("overview")
-        if not isinstance(overview, dict):
-            r.err(f"{where}: missing overview")
-        else:
-            owhere = f"{where}.overview"
-            if not overview.get("goal"):
-                r.err(f"{owhere}: missing goal")
-            for field in ("now", "target"):
-                if field in overview and not isinstance(overview[field], str):
-                    r.err(f"{owhere}: {field} must be a string")
-            _check_checklist(overview.get("checklist"), owhere, r)
-            _check_meta(overview, owhere, r)
-        milestones = (ydata or {}).get("milestones")
-        if milestones is None:
-            continue
-        if not isinstance(milestones, dict):
-            r.err(f"{where}: milestones must be a map")
-            continue
-        for q, m in milestones.items():
-            mwhere = f"{where}.milestones.{q}"
-            if not QUARTER_KEY.fullmatch(str(q)):
-                r.err(f"{mwhere}: quarter key must be Q1-Q4")
-                continue
-            if not isinstance(m, dict) or not m.get("goal"):
-                r.err(f"{mwhere}: missing goal")
-                continue
-            if m.get("status") not in MILESTONE_STATUS:
-                r.err(f"{mwhere}: status must be one of {sorted(MILESTONE_STATUS)}")
-            _check_meta(m, mwhere, r)
-            expected[f"{year}{q}"] = m.get("status")
-    return expected
 
 
-def _check_period(state: ProjectState, name: str, status: str | None, task_id_re: re.Pattern,
+def _check_period(state: ProjectState, name: str, task_id_re: re.Pattern,
                   all_task_ids: set, r: Report) -> None:
     period = state.periods[name]
     data = period.data if isinstance(period.data, dict) else {}
-    if status == "done" and not period.has_result:
-        r.err(f"{name}: milestone is done but `result` is missing — the retrospective closes a period")
-    if data.get("result") is not None and not isinstance(data["result"], str):
-        r.err(f"{name}: result must be a markdown string")
 
     for t in data.get("tasks") or []:
         tid = t.get("id")
@@ -266,7 +219,7 @@ def _check_depends_on_graph(state: ProjectState, names: set, task_id_re: re.Patt
 
 def validate_state(state: ProjectState) -> Report:
     r = Report()
-    expected = _check_roadmap(state, r)
+    _check_roadmap(state, r)
 
     key = state.roadmap.get("key") if isinstance(state.roadmap, dict) else None
     prefix = key if isinstance(key, str) and PROJECT_KEY.fullmatch(key) else state.key
@@ -275,36 +228,10 @@ def validate_state(state: ProjectState) -> Report:
     actual = {name for name in state.periods if PERIOD_NAME.fullmatch(name)}
     for stray in sorted(set(state.periods) - actual):
         r.warn(f"period '{stray}' is not named YYYYQ# — ignored")
-    for missing in sorted(set(expected) - actual):
-        # A planned period may not be opened yet — only active/done require a record.
-        if expected[missing] == "planned":
-            r.warn(f"planned period not opened yet: {missing}")
-        else:
-            r.err(f"milestone {missing} is {expected[missing]} but its period record is missing")
 
-    # a period needs no milestone (AIR-095), so every period's tasks are checked
     all_task_ids: set = set()
     for name in sorted(actual):
-        _check_period(state, name, expected.get(name), task_id_re, all_task_ids, r)
+        _check_period(state, name, task_id_re, all_task_ids, r)
     _check_depends_on_graph(state, actual, task_id_re, all_task_ids, r)
     return r
 
-
-def _check_checklist(items, where: str, r) -> None:
-    """overview.checklist: an ordered list of {text: non-empty str, done: bool}.
-    Absent is fine — the dashboard hides the block; legacy now/next/later years have none."""
-    if items is None:
-        return
-    if not isinstance(items, list):
-        r.err(f"{where}: checklist must be a list")
-        return
-    for i, item in enumerate(items):
-        iw = f"{where}.checklist[{i}]"
-        if not isinstance(item, dict):
-            r.err(f"{iw}: must be a map with text and done")
-            continue
-        text = item.get("text")
-        if not isinstance(text, str) or not text.strip():
-            r.err(f"{iw}: text must be a non-empty string")
-        if not isinstance(item.get("done"), bool):
-            r.err(f"{iw}: done must be true or false")

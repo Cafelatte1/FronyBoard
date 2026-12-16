@@ -102,7 +102,6 @@ def create_project(key: str, name: str | None = None, description: str | None = 
         roadmap["repo"] = repo
     roadmap["status"] = "active"
     roadmap["meta"] = store.new_meta()
-    roadmap["years"] = {}
     state = ProjectState(key=key, roadmap=roadmap)
     warnings = _gate(state)
     store.save_roadmap(state)
@@ -134,20 +133,25 @@ def _project_keys(include_archived: bool = False) -> list[str]:
     return store.project_keys(include_archived)
 
 
-def _activity_summary(state: ProjectState) -> dict:
-    """Open periods, task counts by status and the newest task update — the one-line
-    "where is this project" that list_projects attaches to every entry."""
+def _task_counts(state: ProjectState) -> dict[str, int]:
     counts: dict[str, int] = {}
-    last = None
     for p in state.periods.values():
         for t in p.data.get("tasks") or []:
             st = t.get("status", "?")
             counts[st] = counts.get(st, 0) + 1
+    return counts
+
+
+def _activity_summary(state: ProjectState) -> dict:
+    """Task counts by status and the newest task update — the one-line "where is this
+    project" that list_projects attaches to every entry."""
+    last = None
+    for p in state.periods.values():
+        for t in p.data.get("tasks") or []:
             u = (t.get("meta") or {}).get("updated_at")
             if isinstance(u, datetime.datetime) and (last is None or u > last):
                 last = u
-    return {"open_periods": [n for n, p in sorted(state.periods.items()) if not p.has_result],
-            "task_counts": counts, "last_activity": last}
+    return {"task_counts": _task_counts(state), "last_activity": last}
 
 
 def _project_entry(state: ProjectState, include_details: bool = True) -> dict:
@@ -159,8 +163,8 @@ def _project_entry(state: ProjectState, include_details: bool = True) -> dict:
 
 
 def list_projects(include_archived: bool = False, include_details: bool = True) -> dict:
-    """`include_details=False` is the agents' shape (AIR-101): key, name, status and the
-    summary — no description, repo, meta or data_root. The dashboard keeps the default."""
+    """`include_details=False` is the lean shape (AIR-101): key, name, status and the
+    summary — no description, repo, meta or data_root."""
     projects = [_project_entry(store.load_state(key), include_details)
                 for key in _project_keys(include_archived)]
     out: dict = {"projects": projects}
@@ -169,210 +173,28 @@ def list_projects(include_archived: bool = False, include_details: bool = True) 
     return _jsonable(out)
 
 
-def board() -> dict:
-    """Everything the dashboard shows, with each project loaded once (AIR-072): the
-    list_projects entries plus, per project, get_status / the roadmap without meta /
-    every task including cancelled ones. Loading through the per-project reads cost
-    five loads and five JSON decodes per project."""
-    projects, statuses, roadmaps, tasks = [], {}, {}, {}
-    for key in _project_keys():
-        state = store.load_state(key)
-        projects.append(_project_entry(state))
-        statuses[key] = _status(state)
-        roadmaps[key] = _without_meta(state.roadmap)
-        tasks[key] = _tasks(state, include_cancelled=True)
-    return _jsonable({"projects": projects, "statuses": statuses, "roadmaps": roadmaps,
-                      "tasks": tasks})
-
-
-def _without_meta(value):
-    """Drop every nested `meta` block — agents reading a plan never need the timestamps."""
-    if isinstance(value, dict):
-        return {k: _without_meta(v) for k, v in value.items() if k != "meta"}
-    if isinstance(value, list):
-        return [_without_meta(v) for v in value]
-    return value
-
-
-def get_roadmap(key: str, include_meta: bool = False) -> dict:
-    state = store.load_state(key)
-    roadmap = state.roadmap if include_meta else _without_meta(state.roadmap)
-    return _jsonable({"roadmap": roadmap, "periods": sorted(state.periods)})
-
-
-# ----------------------------------------------------------------- roadmap
-
-
-def _clean_checklist(items) -> list:
-    """Accept plain strings (not done yet) or {text, done} maps; anything else is passed
-    through unchanged so validation reports it."""
-    out = []
-    for item in items:
-        if isinstance(item, str):
-            out.append({"text": item, "done": False})
-        elif isinstance(item, dict):
-            out.append({"text": item.get("text"), "done": bool(item.get("done", False))})
-        else:
-            out.append(item)
-    return out
-
-
-@_locked
-def set_overview(key: str, year: str, goal: str, now: str | None = None,
-                 target: str | None = None, checklist: list | None = None) -> dict:
-    """Replace the year's overview wholesale. Legacy now/next/later keys are dropped
-    here — there is no migration; rewriting the overview is the migration."""
-    state = store.load_state(key)
-    years = state.roadmap.setdefault("years", {})
-    ydata = years.setdefault(str(year), {})
-    old = ydata.get("overview") or {}
-    overview: dict = {"goal": goal}
-    if now:
-        overview["now"] = now
-    if target:
-        overview["target"] = target
-    if checklist is not None:
-        overview["checklist"] = _clean_checklist(checklist)
-    overview["meta"] = old.get("meta") or store.new_meta()
-    ydata["overview"] = overview
-    store.touch_meta(overview)
-    warnings = _gate(state)
-    store.save_roadmap(state)
-    return _ok({"year": str(year), "overview": overview}, warnings)
-
-
-@_locked
-def set_check(key: str, year: str, index: int, done: bool) -> dict:
-    state = store.load_state(key)
-    overview = ((state.roadmap.get("years") or {}).get(str(year)) or {}).get("overview")
-    items = (overview or {}).get("checklist")
-    if not items:
-        raise FronyBoardError(f"year {year} has no checklist — set_overview writes one")
-    if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(items):
-        raise FronyBoardError(f"index must be 0..{len(items) - 1}, got {index!r}")
-    items[index]["done"] = bool(done)
-    store.touch_meta(overview)
-    warnings = _gate(state)
-    store.save_roadmap(state)
-    return _ok({"year": str(year), "index": index, "overview": overview}, warnings)
-
-
-@_locked
-def upsert_milestone(key: str, year: str, quarter: str,
-                     goal: str | None = None, status: str | None = None) -> dict:
-    state = store.load_state(key)
-    ydata = state.roadmap.get("years", {}).get(str(year))
-    if ydata is None:
-        raise FronyBoardError(f"year {year} has no overview yet — call set_overview first")
-    milestones = ydata.setdefault("milestones", {})
-    m = milestones.get(quarter)
-    if m is None:
-        # a quarter already opened without a plan keeps its state when one is added
-        m = milestones[quarter] = {"goal": None, "status": _period_status(state, f"{year}{quarter}"),
-                                   "meta": store.new_meta()}
-    if goal is not None:
-        m["goal"] = goal
-    if status is not None:
-        m["status"] = status
-    store.touch_meta(m)
-    warnings = _gate(state)
-    store.save_roadmap(state)
-    return _ok({"milestone": f"{year}{quarter}", "goal": m["goal"], "status": m["status"]}, warnings)
-
-
 # ----------------------------------------------------------------- periods
+
+
+def _zone():
+    """FRONYBOARD_TZ when it names a zone, else None (the process-local zone)."""
+    name = os.environ.get("FRONYBOARD_TZ")
+    try:
+        return zoneinfo.ZoneInfo(name) if name else None
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return None
 
 
 def current_period() -> str:
     """The quarter it is now (YYYYQn) in FRONYBOARD_TZ, else the process-local zone — the
-    one period create_task opens by itself."""
-    name = os.environ.get("FRONYBOARD_TZ")
-    try:
-        tz = zoneinfo.ZoneInfo(name) if name else None
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-        tz = None
-    today = datetime.datetime.now(tz)
+    period create_task files a task under when none is given."""
+    today = datetime.datetime.now(_zone())
     return f"{today.year}Q{(today.month - 1) // 3 + 1}"
 
 
-def _require_period(state: ProjectState, period: str, hint: str = "") -> None:
-    """Refuse an unknown period by name — closed periods are still in here, so the
-    only way to miss is a period that was never opened (or a typo in its name)."""
-    if period not in state.periods:
-        known = ", ".join(sorted(state.periods)) or "none — open_period starts one"
-        raise FronyBoardError(
-            f"project {state.key} has no period {period} (it has: {known}){hint}")
-
-
-def _milestone_of(state: ProjectState, period: str) -> dict | None:
-    """The period's roadmap milestone, or None — a period needs none (AIR-095)."""
-    year, quarter = period[:4], period[4:]
-    return state.roadmap.get("years", {}).get(year, {}).get("milestones", {}).get(quarter)
-
-
-def _period_status(state: ProjectState, period: str) -> str:
-    """A quarter's state read from its period alone: planned before it opens, active while
-    open, done once closed — what a period without a milestone reports."""
-    p = state.periods.get(period)
-    if p is None:
-        return "planned"
-    return "done" if p.has_result else "active"
-
-
-def _open(state: ProjectState, period: str) -> dict | None:
-    """Add the period's record and flip its milestone, if it has a planned one, to active."""
-    state.periods[period] = PeriodState(data={"tasks": []})
-    milestone = _milestone_of(state, period)
-    if milestone is not None and milestone.get("status") == "planned":
-        milestone["status"] = "active"
-        store.touch_meta(milestone)
-    return milestone
-
-
-@_locked
-def open_period(key: str, period: str) -> dict:
-    state = store.load_state(key)
-    if not validation.PERIOD_NAME.fullmatch(period):
-        raise FronyBoardError(f"period must look like 2026Q3, got {period!r}")
-    if period in state.periods:
-        raise FronyBoardError(f"period {period} is already open")
-    milestone = _open(state, period)
-    warnings = _gate(state)
-    store.save_roadmap(state)
-    store.save_period(state, period)
-    return _ok({"opened": period, "milestone_status": milestone["status"] if milestone else None},
-               warnings)
-
-
-@_locked
-def close_period(key: str, period: str, result_markdown: str) -> dict:
-    state = store.load_state(key)
-    _require_period(state, period)
-    open_tasks = [t["id"] for t in state.periods[period].data.get("tasks") or []
-                  if t.get("status") not in ("done", "blocked", "cancelled")]
-    if open_tasks:
-        raise FronyBoardError(
-            f"period {period} still has open tasks: {', '.join(open_tasks)} — "
-            "finish them or recreate them in the next period (new id), then close")
-    rewritten = state.periods[period].has_result
-    milestone = _milestone_of(state, period)
-    if milestone is not None:
-        milestone["status"] = "done"
-        store.touch_meta(milestone)
-    state.periods[period].data["result"] = result_markdown
-    warnings = _gate(state)
-    store.save_roadmap(state)
-    store.save_period(state, period)
-    return _ok({"closed": period, "rewritten": rewritten}, warnings)
-
-
-def get_retrospective(key: str, period: str) -> dict:
-    state = store.load_state(key)
-    _require_period(state, period)
-    p = state.periods[period]
-    if not p.has_result:
-        raise FronyBoardError(f"period {period} is not closed yet — no retrospective")
-    return {"period": period, "result": p.data["result"]}
+def _check_period_name(period: str) -> None:
+    if not isinstance(period, str) or not validation.PERIOD_NAME.fullmatch(period):
+        raise FronyBoardError(f"period must look like 2026Q3 (YYYYQn), got {period!r}")
 
 
 # ------------------------------------------------------------------- tasks
@@ -475,16 +297,14 @@ def create_task(key: str, period: str | None = None, title: str | None = None,
         raise FronyBoardError(
             f"create_task starts a task as todo or in_progress, got {status!r} — "
             "transition_task handles the other statuses")
-    state = store.load_state(key)
-    current = current_period()
     if period is None:
-        period = current
-    opened = period not in state.periods and period == current
-    if opened:
-        _open(state, period)
+        period = current_period()
     else:
-        _require_period(state, period, f" — create_task opens only the current quarter ({current}) "
-                                       "by itself; open_period opens any other")
+        _check_period_name(period)
+    state = store.load_state(key)
+    if period not in state.periods:
+        # a period is only a label: its record appears with its first task (AIR-102)
+        state.periods[period] = PeriodState(data={"tasks": []})
     task: dict = {"id": _next_task_id(state), "title": title, "status": status}
     if branch:
         # The id is issued here, so a branch named before the call writes `{id}` for it.
@@ -505,11 +325,8 @@ def create_task(key: str, period: str | None = None, title: str | None = None,
 
     state.periods[period].data.setdefault("tasks", []).append(task)
     warnings = _gate(state)
-    if opened:
-        store.save_roadmap(state)
     store.save_period(state, period)
-    return _ok({"task_id": task["id"], "period": period, "status": status,
-                **({"opened": period} if opened else {})}, warnings)
+    return _ok({"task_id": task["id"], "period": period, "status": status}, warnings)
 
 
 # Optional task fields; an "empty" value ("" / []) passed to update_task removes them.
@@ -614,14 +431,15 @@ def _waiting_on(t: dict, status_of) -> list[str]:
 def list_tasks(key: str, period: str | None = None, status: str | None = None,
                include_cancelled: bool = False, tags: list[str] | None = None,
                updated_since: str | None = None, limit: int | None = None) -> dict:
-    """Without `limit`, every matching row in period order with its meta (the dashboard).
-    With one, the agents' shape (AIR-101): newest update first, capped at `limit`, meta
-    dropped except a done row's `completed_at`, and `truncated` beside the total."""
+    """Without `limit`, every matching row in period order with its meta. With one, the
+    tool's shape (AIR-101): newest update first, capped at `limit`, meta dropped except a
+    done row's `completed_at`, and `truncated` beside the total. A well-formed period with
+    no tasks yet simply matches nothing."""
     if limit is not None and limit < 1:
         raise FronyBoardError("limit must be at least 1")
-    state = store.load_state(key)
     if period is not None:
-        _require_period(state, period)
+        _check_period_name(period)
+    state = store.load_state(key)
     results = _tasks(state, period, status, include_cancelled, tags, updated_since)
     if limit is None:
         return _jsonable({"tasks": results, "count": len(results)})
@@ -678,9 +496,11 @@ def _tasks(state: ProjectState, period: str | None = None, status: str | None = 
 # ---------------------------------------------------------------- reads
 
 _STATUS_ORDER = ("in_progress", "blocked", "todo", "done", "cancelled")
-_READ_TOOLS = frozenset({"list_projects", "get_roadmap", "get_retrospective", "list_tasks",
-                         "get_status", "validate", "get_task", "search_tasks",
-                         "recent_activity", "help"})
+# get_roadmap and get_retrospective were retired in AIR-102; older tools.jsonl lines still
+# carry them, and they were reads.
+_READ_TOOLS = frozenset({"list_projects", "list_tasks", "get_status", "validate", "get_task",
+                         "search_tasks", "summarize_work", "recent_activity", "help",
+                         "get_roadmap", "get_retrospective"})
 _DURATION = re.compile(r"^\s*(\d+)\s*([mhd])\s*$")
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 
@@ -726,21 +546,29 @@ def get_task(task_id: str) -> dict:
 
 
 def search_tasks(query: str, key: str | None = None, status: str | None = None,
-                 include_cancelled: bool = False, limit: int = 20) -> dict:
-    """Dashboard search rules (frontend/src/search.ts): case-insensitive substring over
-    project key, task id, title and content; a key hit includes every task of that project.
-    Ordered by project, then status (in_progress first), then id."""
+                 include_cancelled: bool = False, limit: int = 20, period: str | None = None,
+                 tag: str | None = None) -> dict:
+    """Case-insensitive substring over project key, task id, title and content; a key hit
+    includes every task of that project. `period` keeps the tasks filed under that quarter,
+    `tag` the ones carrying exactly that tag. Ordered by project, then status (in_progress
+    first), then id."""
     q = (query or "").strip().lower()
     if not q:
         raise FronyBoardError("query must not be empty")
     if limit < 1:
         raise FronyBoardError("limit must be at least 1")
+    if period is not None:
+        _check_period_name(period)
     hits = []
     for pkey in ([key] if key else _project_keys()):
         state = store.load_state(pkey)
         key_hit = q in pkey.lower()
         for pname, p in sorted(state.periods.items()):
+            if period is not None and pname != period:
+                continue
             for t in p.data.get("tasks") or []:
+                if tag is not None and tag not in (t.get("tags") or []):
+                    continue
                 if (t.get("status") == "cancelled" and not include_cancelled
                         and status != "cancelled"):
                     continue
@@ -837,7 +665,7 @@ def _activity_row(r: dict) -> dict:
 
 
 def get_status(key: str, recent: int | None = None) -> dict:
-    """`recent` caps `recent_done` (default RECENT_DONE, what the dashboard shows)."""
+    """`recent` caps `recent_done` (default RECENT_DONE)."""
     return _jsonable(_status(store.load_state(key), RECENT_DONE if recent is None else recent))
 
 
@@ -858,7 +686,7 @@ def _open_task(t: dict, status_of) -> dict:
     return row
 
 
-RECENT_DONE = 10
+RECENT_DONE = 5
 
 
 def _done_task(t: dict) -> dict:
@@ -883,31 +711,146 @@ def _recent_done(state: ProjectState, limit: int) -> list[dict]:
 
 
 def _status(state: ProjectState, recent: int = RECENT_DONE) -> dict:
+    """The resume: the project's own fields, task counts across every period, every open
+    task and the latest finished ones. Roadmap years and period results of older versions
+    stay in the store but are not read (AIR-102)."""
     status_of = _status_lookup(state)
-    years = state.roadmap.get("years") or {}
-    overview = _without_meta((years[max(years)] or {}).get("overview")) if years else None
-    periods = {}
-    for pname in sorted(state.periods):
-        p = state.periods[pname]
-        milestone = state.roadmap.get("years", {}).get(pname[:4], {}) \
-            .get("milestones", {}).get(pname[4:], {})
-        counts: dict[str, int] = {}
-        for t in p.data.get("tasks") or []:
-            status = t.get("status", "?")
-            counts[status] = counts.get(status, 0) + 1
-        open_tasks = sorted((t for t in p.data.get("tasks") or []
-                             if t.get("status") in _OPEN_STATUS),
-                            key=lambda t: (_STATUS_ORDER.index(t["status"]), t.get("id") or ""))
-        periods[pname] = {
-            "goal": milestone.get("goal"),
-            "milestone_status": milestone.get("status") or _period_status(state, pname),
-            "task_counts": counts,
-            "closed": p.has_result,
+    tasks = [t for p in state.periods.values() for t in p.data.get("tasks") or []]
+    open_tasks = sorted((t for t in tasks if t.get("status") in _OPEN_STATUS),
+                        key=lambda t: (_STATUS_ORDER.index(t["status"]), t.get("id") or ""))
+    roadmap = state.roadmap
+    return {"key": state.key, "name": roadmap.get("name"),
+            "description": roadmap.get("description"), "repo": roadmap.get("repo"),
+            "status": roadmap.get("status") or "active",
+            "task_counts": _task_counts(state),
             "open_tasks": [_open_task(t, status_of) for t in open_tasks],
-        }
-    return {"project": state.key, "name": state.roadmap.get("name"),
-            "overview": overview, "periods": periods,
             "recent_done": _recent_done(state, recent)}
+
+
+# ---------------------------------------------------------------- summaries
+
+SUMMARY_TASKS = 100   # titles per project in summarize_work before `truncated` takes over
+_UTC = datetime.timezone.utc
+
+
+def _local_midnight(day: datetime.date) -> datetime.datetime:
+    """The start of `day` in the server's zone, as the naive UTC the records are stamped in."""
+    zone = _zone()
+    start = datetime.datetime.combine(day, datetime.time())
+    start = start.replace(tzinfo=zone) if zone is not None else start.astimezone()
+    return _naive_utc(start)
+
+
+def _local_date(ts: datetime.datetime) -> datetime.date:
+    """The server-zone calendar date of a naive UTC timestamp."""
+    return ts.replace(tzinfo=_UTC).astimezone(_zone()).date()
+
+
+def _quarter_dates(period: str) -> tuple[datetime.date, datetime.date]:
+    year, q = int(period[:4]), int(period[5])
+    start = datetime.date(year, 3 * (q - 1) + 1, 1)
+    end = datetime.date(year + 1, 1, 1) if q == 4 else datetime.date(year, 3 * q + 1, 1)
+    return start, end
+
+
+def _iso_date(value: str, name: str) -> datetime.date:
+    try:
+        return datetime.date.fromisoformat(str(value).strip())
+    except ValueError:
+        raise FronyBoardError(f"{name} must be an ISO date like 2026-07-01, got {value!r} — "
+                              "fix it and call summarize_work again") from None
+
+
+def _window(period: str | None, since: str | None,
+            until: str | None) -> tuple[datetime.date, datetime.date]:
+    """[from, to) as server-zone calendar dates: a quarter, a since/until range, or the
+    current quarter."""
+    if period is not None and (since is not None or until is not None):
+        raise FronyBoardError("pass either period or since/until, not both — drop period to use "
+                              "the date range, or drop since/until to summarise the quarter")
+    if since is None and until is None:
+        period = period or current_period()
+        if not validation.PERIOD_NAME.fullmatch(str(period)):
+            raise FronyBoardError(f"period must look like 2026Q3 (YYYYQn), got {period!r} — "
+                                  "fix it and call summarize_work again")
+        return _quarter_dates(period)
+    if since is None:
+        raise FronyBoardError("until needs since — pass since (ISO date) as well, or pass "
+                              "period for a whole quarter")
+    start = _iso_date(since, "since")
+    end = _iso_date(until, "until") if until is not None else \
+        datetime.datetime.now(_zone()).date() + datetime.timedelta(days=1)
+    if end <= start:
+        raise FronyBoardError(f"until ({end}) must be after since ({start}); until is exclusive")
+    return start, end
+
+
+def _completed(t: dict):
+    """When a done task finished: meta.completed_at, else meta.updated_at (records that
+    predate completed_at)."""
+    meta = t.get("meta") or {}
+    ts = meta.get("completed_at") or meta.get("updated_at")
+    return ts if isinstance(ts, datetime.datetime) else None
+
+
+def summarize_work(period: str | None = None, since: str | None = None,
+                   until: str | None = None, key: str | None = None, tag: str | None = None,
+                   titles: bool | None = None) -> dict:
+    """Finished work in a window, per project, tag and week. A task counts when it is done
+    and its completion time falls in the window; `created` counts the window's new tasks.
+    Archived projects are included when they have work there. Titles come by default only
+    for one project: a quarter across every project runs past 100K characters with them."""
+    if titles is None:
+        titles = key is not None
+    start, end = _window(period, since, until)
+    lo, hi = _local_midnight(start), _local_midnight(end)
+    if key is not None and not store.project_exists(key):
+        raise FronyBoardError(f"unknown project {key!r} — list_projects(include_archived=True) "
+                              "shows the keys")
+    keys = [key] if key is not None else store.project_keys(include_archived=True)
+    projects, overall_tags, weeks, total = [], {}, {}, 0
+    for pkey in keys:
+        state = store.load_state(pkey)
+        done_rows, created, by_tag = [], 0, {}
+        for p in state.periods.values():
+            for t in p.data.get("tasks") or []:
+                if tag is not None and tag not in (t.get("tags") or []):
+                    continue
+                c = (t.get("meta") or {}).get("created_at")
+                if isinstance(c, datetime.datetime) and lo <= c < hi:
+                    created += 1
+                if t.get("status") != "done":
+                    continue
+                ts = _completed(t)
+                if ts is None or not lo <= ts < hi:
+                    continue
+                done_rows.append((ts, t))
+                for tg in t.get("tags") or []:
+                    by_tag[tg] = by_tag.get(tg, 0) + 1
+                    overall_tags[tg] = overall_tags.get(tg, 0) + 1
+                day = _local_date(ts)
+                monday = day - datetime.timedelta(days=day.weekday())
+                weeks[monday] = weeks.get(monday, 0) + 1
+        if not done_rows and not created:
+            continue
+        total += len(done_rows)
+        entry = {"key": pkey, "name": state.roadmap.get("name"), "done": len(done_rows),
+                 "created": created, "by_tag": dict(sorted(by_tag.items(), key=lambda x: (-x[1], x[0])))}
+        if titles:
+            done_rows.sort(key=lambda r: (r[0], r[1].get("id") or ""), reverse=True)
+            entry["tasks"] = [{"id": t.get("id"), "title": t.get("title"), "completed": ts}
+                              for ts, t in done_rows[:SUMMARY_TASKS]]
+            if len(done_rows) > SUMMARY_TASKS:
+                entry["truncated"] = len(done_rows) - SUMMARY_TASKS
+        projects.append(entry)
+    projects.sort(key=lambda e: (-e["done"], e["key"]))
+    return _jsonable({
+        "window": {"from": start.isoformat(), "to": end.isoformat()},
+        "total_done": total,
+        "by_project": projects,
+        "by_tag": dict(sorted(overall_tags.items(), key=lambda x: (-x[1], x[0]))),
+        "by_week": [{"week_start": w.isoformat(), "done": n} for w, n in sorted(weeks.items())],
+    })
 
 
 def validate(key: str) -> dict:

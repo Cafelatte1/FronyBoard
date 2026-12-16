@@ -8,8 +8,8 @@ Commands:
                                          RFC 9728 metadata that 401s on /mcp advertise
     fronyboard serve --local                   same, loopback only, no FronyAuth, no credentials
 
-Keys and the admin credential are issued by FronyAuth (`fauth keygen` /
-`fauth admin`, project-auth repo) — FronyBoard delegates every bearer check to it.
+API keys are issued and revoked by FronyAuth (`fauth keygen` / `fauth revoke`,
+project-auth repo) — FronyBoard delegates every bearer check to it.
 
 Register a remote server in Claude Code:
 
@@ -67,43 +67,44 @@ mcp = MCPServer(
     "fronyboard",
     middleware=[ProjectAliasMiddleware(), log.ToolLogMiddleware()],
     instructions=(
-        "FronyBoard is a project tracker for AI agents: plans, tasks and retrospectives live in its store, never as files in the repo. "
-        "A codebase names its project key in a `## FronyBoard` section of its CLAUDE.md; without one it is not tracked, so do not ask for a key. "
-        "Call help first for the full guide, then get_status once when you start on a project, and create_task / transition_task as the work changes state."
+        "FronyBoard is an AI agent's task log: what is being worked on, what is done and what proved it, kept in its store, never as files in the repo. "
+        "There is no planning and no dashboard. "
+        "A codebase names its project key in a `## FronyBoard` section of its CLAUDE.md; without one it is not tracked. "
+        "Call help first, then get_status once per project, and create_task / transition_task as the work changes state."
     ),
 )
 
 HELP = """\
 # FronyBoard guide
 
-FronyBoard is a project tracker whose first user is an AI agent; people read the same records on its dashboard. Data lives in FronyBoard's own store, not in the codebase you are working on — record plans, tasks and retrospectives through these tools, never as files in the repo.
+FronyBoard is a task log whose only user is an AI agent. It records what is being worked on, what is finished and what proves it. There is no planning layer and no dashboard: goals live in other documents, and everything here is read and written through these tools. Data lives in FronyBoard's own store, not in the codebase you are working on, so never record tasks as files in the repo.
 
 ## Which project
 
-The codebase declares its project key in a `## FronyBoard` section of its CLAUDE.md (e.g. "This project is tracked by FronyBoard (project key: DLY)"). No such declaration means the project is not FronyBoard-managed — do not ask for a key; at most, suggest registering it once. When you register a codebase (create_project), also add that `## FronyBoard` section to its CLAUDE.md.
+The codebase declares its project key in a `## FronyBoard` section of its CLAUDE.md (e.g. "This project is tracked by FronyBoard (project key: DLY)"). No such declaration means the project is not FronyBoard-managed: do not ask for a key; at most, suggest registering it once. When you register a codebase (create_project), also add that `## FronyBoard` section to its CLAUDE.md. The project `description` is its one-paragraph overview.
 
 ## A session is two calls, not a conversation
 
-Call get_status once when you start on a project: the year's overview, each period's goal, every open task, and the last five finished ones with the check that proved each. Do not poll it again. Then create_task / transition_task as the work actually changes state. Every call is a full turn for you, so no second read unless the board itself is the subject.
+Call get_status once when you start on a project: the project's description, task counts, every open task, and the last five finished ones with the check that proved each. Do not poll it again. Then create_task / transition_task as the work actually changes state. Every call is a full turn for you, so no second read unless the board itself is the subject.
 
 ## Tasks
 
-- One task per branch-sized piece of work; trivial fixes need none. Create it yourself when you start such work, before the first edit — there is no one to ask. `period` is optional: it defaults to the current quarter.
-- Work that starts now can be created already in_progress with its branch in one call (create_task with `status='in_progress'` and `branch='feat/{id}/short-desc'` — the server fills in the id); otherwise move it to in_progress with transition_task when work starts. The branch name (`feat/DLY-042/short-desc`) carries the id, the only link between FronyBoard and the codebase. Move the task to done when the work is merged. If you cannot observe the merge, ask the user first.
-- A task carries two one-line notes of at most 300 characters, written at different moments and answering different questions. `content`, at create time: **why** this task exists — the pressure that made it necessary, or the scope you deliberately left out. The approach you choose is decided during the work and belongs in the commit, not here. `check`, required when you finish it: **what proves it done** — the command you ran and what it printed, or the observable a reader can go and see. Do not restate the title in either.
+- One task per branch-sized piece of work; trivial fixes need none. Create it yourself when you start such work, before the first edit; there is no one to ask. `period` is a quarter label (YYYYQn): it defaults to the current quarter, and any other quarter is created on first use.
+- Work that starts now can be created already in_progress with its branch in one call (create_task with `status='in_progress'` and `branch='feat/{id}/short-desc'`; the server fills in the id); otherwise move it to in_progress with transition_task when work starts. The branch name (`feat/DLY-042/short-desc`) carries the id, the only link between FronyBoard and the codebase. Move the task to done when the work is merged. If you cannot observe the merge, ask the user first.
+- A task carries two one-line notes of at most 300 characters, written at different moments and answering different questions. `content`, at create time: **why** this task exists: the pressure that made it necessary, or the scope you deliberately left out. The approach you choose is decided during the work and belongs in the commit, not here. `check`, required when you finish it: **what proves it done**: the command you ran and what it printed, or the observable a reader can go and see. Do not restate the title in either.
 - `depends_on` lists the earlier tasks this one builds on (other projects allowed). It points backwards only, and it is a pointer, not a lock: nothing is ever blocked.
 
-## Planning
+## Looking back
 
-A project takes tasks right after create_project — create_task opens the current quarter's period by itself, and no milestone has to exist. set_overview (year) and upsert_milestone (quarter) record a plan when the user has one; open_period opens a quarter other than the current one. A task that outlives its period is not moved: recreate it in the next period under a new id, leave the old one blocked, and map old id -> new id in the closing retrospective. The roadmap and the retrospective are written with the user; the tasks are yours.
+summarize_work answers "what was done this quarter / this month": finished tasks counted per project, tag and week; with `key`, also their titles. Follow up with search_tasks or get_task for the detail of any one of them.
 
 ## What the board is worth
 
-The board records what agents claim, not what is true: a title and a `done` are a report, and the code is the only evidence. Read the board to see what remains and what was decided, then confirm against the code before you build on a finished task — that is what `check` is for. Ids and timestamps are issued by the server — never invent them. Nothing is ever hard-deleted: transition_task to cancelled drops a task, update_project(status='archived') retires a project.
+The board records what agents claim, not what is true: a title and a `done` are a report, and the code is the only evidence. Read the board to see what remains and what was decided, then confirm against the code before you build on a finished task; that is what `check` is for. Ids and timestamps are issued by the server; never invent them. Nothing is ever hard-deleted: transition_task to cancelled drops a task, update_project(status='archived') retires a project.
 
 ## Language
 
-Task titles, content and check are English. Planning prose people read on the dashboard — project description, yearly overview (goal / now / target / checklist), quarterly milestones and retrospectives — is written in the language the user speaks with you; keep one language per board.
+Task titles, `content` and `check` are English. The project description is written in the language the user speaks with you.
 
 ## Tools
 
@@ -112,27 +113,21 @@ Task titles, content and check are English. Planning prose people read on the da
 | `get_status` | First, once per session on a project: the whole resume |
 | `create_task` | A piece of work starts, or the user asks to add one |
 | `transition_task` | Work starts, finishes (with `check`), stalls (blocked) or is dropped (cancelled, with `reason`) |
-| `update_task` | A task's title, note, branch, tags or `depends_on` change — never its status |
+| `update_task` | A task's title, note, branch, tags or `depends_on` change, never its status |
 | `get_task` | You know the id and need the whole record |
-| `list_tasks` | Finished, cancelled or tagged tasks, or a closed period's — the newest 5 unless `limit` is given |
-| `search_tasks` | A word from a task, across every project |
+| `list_tasks` | One project's finished, cancelled or tagged tasks, or one quarter's; the newest 5 unless `limit` is given |
+| `search_tasks` | A word from a task, across every project, optionally narrowed by quarter or tag |
+| `summarize_work` | What was finished in a quarter or date range, per project, tag and week |
 | `recent_activity` | What changed recently and who did it |
 | `list_projects` | Which projects exist, with a summary of each; `include_details` adds description, repo and timestamps |
 | `create_project` | Register a codebase, once |
 | `update_project` | Rename, re-describe, pause or archive a project |
-| `get_roadmap` | The plan as written: yearly overviews and quarterly milestones |
-| `set_overview` | Set or replace a year's goal, now, target and checklist |
-| `set_check` | Tick or untick one checklist item |
-| `upsert_milestone` | Set or change a quarter's goal |
-| `open_period` | Open a quarter other than the current one |
-| `close_period` | A quarter's work is over: close it with its retrospective |
-| `get_retrospective` | Read a closed quarter's retrospective |
 | `validate` | Only after the store was edited outside these tools |
 | `help` | This guide |
 
 ## When a call is refused
 
-Every mutation is validated before anything is written. A refused call stores nothing and says what was wrong — fix the fields it names and call again. A call out of order says what must come first (e.g. open_period before filing a task under another quarter, a year's overview before its milestone).
+Every mutation is validated before anything is written. A refused call stores nothing and says what was wrong: fix the fields it names and call again.
 """
 
 
@@ -153,14 +148,11 @@ def create_project(key: str, name: str | None = None, description: str | None = 
                    repo: str | None = None) -> dict:
     """Use it when the user wants a codebase tracked here (register a project, set up a board).
 
-    Register a new project — once per codebase, before any planning happens.
+    Register a new project — once per codebase.
 
-    `key` is the task-id prefix (2-5 uppercase letters, e.g. DLY); `description` is one
-    line saying what the project is, in the user's language (shown on the dashboard cards);
-    `repo` is where its code lives (owner/name or a URL). Status starts as active.
-
-    A fresh project takes tasks at once: create_task opens the current quarter. The plan
-    (set_overview, upsert_milestone) is optional and written with the user.
+    `key` is the task-id prefix (2-5 uppercase letters, e.g. DLY); `description` is the
+    project's one-paragraph overview, in the user's language; `repo` is where its code lives
+    (owner/name or a URL). Status starts as active, and the project takes tasks at once.
     """
     return service.create_project(key, name, description, repo)
 
@@ -172,9 +164,9 @@ def update_project(key: str, name: str | None = None, description: str | None = 
 
     Update a project's own fields — pass at least one of name, description, repo, status.
     The key (and with it the task id prefix) never changes, and nothing here touches the
-    roadmap, periods or tasks. `name` and `description` follow create_project's language rule.
+    tasks. `name` and `description` follow create_project's language rule.
 
-    `status`: active | paused | archived. paused only changes the badge; archived hides the
+    `status`: active | paused | archived. paused is only a label; archived hides the
     project from list_projects and refuses every other mutation until it is set back to
     active. Archived is as far as removal goes — there is no hard delete.
     """
@@ -189,109 +181,11 @@ def list_projects(include_archived: bool = False, include_details: bool = False)
     ones are left out unless `include_archived` is set; `include_details` adds each
     project's description, repo and timestamps (`meta`) and the server's data root.
 
-    Each entry carries a `summary`: its open periods, task counts by status and
-    `last_activity` (the newest task update). No milestones or task detail: get_roadmap
-    for the plan, get_status for per-period progress, list_tasks for the tasks.
+    Each entry carries a `summary`: task counts by status and `last_activity` (the newest
+    task update). No task detail: get_status for one project's resume, list_tasks for its
+    tasks, summarize_work for finished work over a period of time.
     """
     return service.list_projects(include_archived, include_details)
-
-
-@mcp.tool()
-def get_roadmap(key: str, include_meta: bool = False) -> dict:
-    """Use it when the user asks for the plan (roadmap, this year's goals, quarter goals).
-
-    Read a project's plan as written: yearly overviews (goal, now, target, checklist),
-    quarterly milestones, and the names of its periods.
-
-    Goals only, no counts — get_status for progress and the current period, list_tasks for
-    the tasks themselves. Timestamps (`meta`) are left out unless `include_meta` is set.
-    """
-    return service.get_roadmap(key, include_meta)
-
-
-@mcp.tool()
-def set_overview(key: str, year: str, goal: str, now: str | None = None,
-                 target: str | None = None, checklist: list[str | dict] | None = None) -> dict:
-    """Use it when the user sets or rewrites a year's plan (this year's goals, yearly plan).
-
-    Create or replace a year's overview: the one-line yearly `goal`, plus the three
-    blocks the dashboard shows for the current year — `now` (what is being worked on),
-    `target` (what that work is meant to reach) and `checklist` (the concrete steps to get
-    there, ticked off as they land). A year needs an overview before upsert_milestone will
-    add a quarter to it.
-
-    `year` is YYYY. All prose here is in the user's language. `now` and `target` are one
-    short line each. `checklist` items are strings (not done yet) or {text, done} maps,
-    in display order. Calling it again
-    replaces the whole overview — resend the checklist to keep it; use set_check to tick a
-    single item. Quarterly goals belong in upsert_milestone, not here.
-    """
-    return service.set_overview(key, year, goal, now, target, checklist)
-
-
-@mcp.tool()
-def set_check(key: str, year: str, index: int, done: bool = True) -> dict:
-    """Use it when one item of the year's checklist is done or undone (tick off a checklist item).
-
-    Tick or untick one item of a year's overview checklist: `index` is its 0-based
-    position in get_roadmap's `checklist`, `done` the new state. Returns the updated
-    overview. To add, remove or reword items use set_overview.
-    """
-    return service.set_check(key, year, index, done)
-
-
-@mcp.tool()
-def upsert_milestone(key: str, year: str, quarter: str,
-                     goal: str | None = None, status: str | None = None) -> dict:
-    """Use it when the user sets or changes a quarter's goal (quarter goal, milestone).
-
-    Create or update a quarterly milestone — a year's goal for one quarter.
-
-    `year` is YYYY (its overview must exist), `quarter` is Q1-Q4, `goal` is one line in the
-    user's language (a new milestone needs one), `status` is planned | active | done
-    (opening the period flips planned to active, close_period sets done; a milestone added to
-    a quarter already open starts active).
-    Omitted fields keep their current value. A milestone is optional — tasks never need one.
-    """
-    return service.upsert_milestone(key, year, quarter, goal, status)
-
-
-@mcp.tool()
-def open_period(key: str, period: str) -> dict:
-    """Use it only to file work under a quarter other than the current one (open next quarter).
-
-    Open a quarter's period (YYYYQn, e.g. 2026Q3) other than the current one — create_task
-    opens the current quarter by itself, so this is only for filing work under another
-    quarter. No milestone is needed; if the quarter has a planned one, it flips to active.
-    """
-    return service.open_period(key, period)
-
-
-@mcp.tool()
-def close_period(key: str, period: str, result_markdown: str) -> dict:
-    """Use it when a quarter's work is over and the user wants it closed with a retrospective.
-
-    Close a period (YYYYQn) and record its retrospective — call when its work is over.
-
-    Refuses while any task is still todo or in_progress. Stores `result_markdown` as the
-    period's `result` and marks its milestone, if it has one, done.
-
-    The retrospective is written in the user's language, stays under ~30 lines and holds
-    judgment and reasons only — summary vs goal, what landed and what did not, carried-over tasks
-    (old id -> new id), lessons.
-    Calling it again on a closed period rewrites the retrospective and changes nothing else.
-    """
-    return service.close_period(key, period, result_markdown)
-
-
-@mcp.tool()
-def get_retrospective(key: str, period: str) -> dict:
-    """Use it when the user asks how a past quarter went (last quarter's retrospective).
-
-    Read a closed period's (YYYYQn) retrospective — the `result` markdown close_period
-    wrote. Errors while the period is still open; get_status says which ones are closed.
-    """
-    return service.get_retrospective(key, period)
 
 
 @mcp.tool()
@@ -301,10 +195,10 @@ def create_task(key: str, title: str, period: str | None = None, content: Note =
     """Use it when you start a piece of work or the user asks to add one (add a task, new to-do).
 
     Create a task — one branch-sized unit of work. Returns its id (project-global, never
-    reused), period and status, plus `opened` when the quarter was opened for it.
+    reused), period and status.
 
-    `period` is YYYYQn and defaults to the current quarter, which opens by itself; any other
-    quarter must already be open (open_period).
+    `period` is a quarter label, YYYYQn; it defaults to the current quarter, and any other
+    well-formed quarter is accepted as is.
 
     `title` is a short English imperative that says the whole thing ("Add multi-select
     status filter").
@@ -383,11 +277,11 @@ def list_tasks(key: str, period: str | None = None, status: str | None = None,
     """Use it when the user asks for finished, cancelled or tagged work, or a past quarter's (done work, tasks by tag).
 
     List one project's tasks, optionally narrowed by period, status, tags or recency.
-    get_status already lists the open ones; use this for done or cancelled tasks, a closed
-    period, or a tag cut. get_task when you know the id, search_tasks for text across
+    get_status already lists the open ones; use this for done or cancelled tasks, one
+    quarter's tasks, or a tag cut. get_task when you know the id, search_tasks for text across
     projects.
 
-    `period` is YYYYQn (all periods, closed ones included, when omitted), `status` is one of
+    `period` is YYYYQn (every period when omitted), `status` is one of
     todo | in_progress | done | blocked | cancelled. `tags` narrows to the tasks carrying
     *all* of the given labels; pass one tag to match on it alone, and call again per tag
     when you want the union. `updated_since` keeps tasks touched after a duration ("24h",
@@ -407,22 +301,20 @@ def get_status(key: str) -> dict:
     """Use it first when you start on a project, and when the user asks where it stands (progress, what's left, what's in progress).
 
     The resume: everything an agent needs to pick a project up cold, in one call. The
-    latest year's overview (goal / now / target / checklist); per period its milestone goal
-    and status (a period without a milestone has no goal and reports active while open, done
-    once closed), task counts by status, whether it is closed, and `open_tasks` — every
-    todo / blocked / in_progress task with its title, tags, branch, one-line content and
-    `waiting_on`; and `recent_done` — the five most recently finished tasks across every period, newest
-    first, each with its content, its `check` and when it completed. Closed periods are
-    included.
+    project's key, name, `description` (its one-paragraph overview), repo and status;
+    `task_counts` by status across every period; `open_tasks` — every todo / blocked /
+    in_progress task with its title, tags, branch, one-line content and `waiting_on`; and
+    `recent_done` — the five most recently finished tasks, newest first, each with its
+    content, its `check` and when it completed.
 
     `recent_done` is what the project already has, in the words of whoever built it, and
     `check` is what they said proves it. Both are claims: confirm against the code before
-    building on one. Older finished work and cancelled tasks are list_tasks; the plan as
-    written is get_roadmap.
+    building on one. Older finished work and cancelled tasks are list_tasks; finished work
+    over a quarter or date range is summarize_work.
 
     Call it once at the start of a session; there is nothing to poll for afterwards.
     """
-    return service.get_status(key, recent=5)
+    return service.get_status(key)
 
 
 @mcp.tool()
@@ -439,20 +331,49 @@ def get_task(task_id: str) -> dict:
 
 @mcp.tool()
 def search_tasks(query: str, key: str | None = None, status: str | None = None,
-                 include_cancelled: bool = False, limit: int = 20) -> dict:
+                 include_cancelled: bool = False, limit: int = 20, period: str | None = None,
+                 tag: str | None = None) -> dict:
     """Use it when the user remembers a word from a task but not its id or project (find a task).
 
-    Find tasks by text across all projects, with the dashboard's rules: case-insensitive
-    substring over project key, task id, title and content (not branch or tags); a
-    matching project key returns all of its tasks. Closed periods are included; cancelled
-    tasks only with `include_cancelled` (or `status='cancelled'`).
+    Find tasks by text across all projects: case-insensitive substring over project key,
+    task id, title and content (not branch or tags); a matching project key returns all of
+    its tasks. Cancelled tasks only with `include_cancelled` (or `status='cancelled'`).
 
-    Hits are compact, ordered by project, then in_progress -> blocked -> todo
-    -> done -> cancelled, then id; `match` says which field hit; a task's one-line `content`
-    is included when it has one. `key` narrows to one project, `limit` (default 20) caps the
-    hits while `count` still reports the total. Follow up with get_task for the full record.
+    `key` narrows to one project, `period` (YYYYQn) to the tasks filed under that quarter,
+    `tag` to the tasks carrying exactly that tag. Hits are compact, ordered by project, then
+    in_progress -> blocked -> todo -> done -> cancelled, then id; `match` says which field
+    hit; a task's one-line `content` is included when it has one. `limit` (default 20) caps
+    the hits while `count` still reports the total. Follow up with get_task for the full
+    record.
     """
-    return service.search_tasks(query, key, status, include_cancelled, limit)
+    return service.search_tasks(query, key, status, include_cancelled, limit, period, tag)
+
+
+@mcp.tool()
+def summarize_work(period: str | None = None, since: str | None = None,
+                   until: str | None = None, key: str | None = None, tag: str | None = None,
+                   titles: bool | None = None) -> dict:
+    """Use it when the user asks what was done this quarter or this month, how much work went into each project, or for a work summary or statistics.
+
+    Counts finished work in a time window. The window is the quarter `period` (YYYYQn), or
+    the ISO dates `since` / `until` (until is exclusive; since alone runs to today), or the
+    current quarter when nothing is given; pass period or since/until, not both. A task
+    counts when it is done and finished inside the window. `key` narrows to one project,
+    `tag` to tasks carrying exactly that tag. Archived projects are included when they have
+    work in the window.
+
+    Returns `window` {from, to}, `total_done`, `by_project` sorted by most done first, each
+    with key, name, done, created (tasks opened in the window), by_tag and, when `titles` is
+    on, `tasks` [{id, title, completed}] newest first (at most 100 per project, then
+    `truncated` says how many more), plus overall `by_tag` and `by_week` [{week_start
+    (Monday), done}] for the weeks with finished work.
+
+    `titles` is on by default only with `key`: across every project the counts come alone,
+    so call again with `key` for one project's titles (or titles=true to force them).
+
+    For the detail of a task, call get_task with its id, or search_tasks for a word.
+    """
+    return service.summarize_work(period, since, until, key, tag, titles)
 
 
 @mcp.tool()
@@ -461,7 +382,7 @@ def recent_activity(key: str | None = None, since: str | None = None, limit: int
     """Use it when the user asks what changed recently or who did it.
 
     What changed recently and who did it: the tool calls recorded in tools.jsonl,
-    newest first — `ts`, `tool`, `caller` (key:<name> / session:<user> / oauth:… / stdio / local),
+    newest first — `ts`, `tool`, `caller` (key:<name> / oauth:… / stdio / local),
     `project`, `task` and `args` (argument names; prose fields appear as `<name>_len`);
     `ok: false` marks a rejected call. This is the mutation history; task records
     themselves keep only timestamps.
@@ -488,7 +409,8 @@ def validate(key: str) -> dict:
 
 def build_app(host: str, public_url: str | None = None, public_auth_url: str | None = None,
               local: bool = False):
-    """The ASGI stack `serve` runs: MCP + dashboard behind bearer auth delegated to FronyAuth.
+    """The ASGI stack `serve` runs: MCP and the /api/server probe behind bearer auth delegated
+    to FronyAuth.
 
     OAuth itself lives in FronyAuth (AIR-056). Every Frony service has its own host since
     the Cloudflare Tunnel move (board.frony.app / auth.frony.app), so this server publishes
@@ -530,18 +452,16 @@ def build_app(host: str, public_url: str | None = None, public_auth_url: str | N
         security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     app = mcp.streamable_http_app(transport_security=security)
     # The metadata route is open by design (RFC 9728 discovery happens before any credential)
-    # and sits outside the protected prefixes; it must precede the dashboard's "/" mount.
+    # and sits outside the protected prefixes.
     app.router.routes.extend(metadata_routes)
     web.LOCAL_MODE = local
     web.attach(app)
-    # gzip sits inside auth so /mcp streams are untouched (minimum_size keeps them out)
-    # and the board JSON (~130 KB) shrinks ~5x for the dashboard.
+    # gzip sits inside auth so /mcp streams are untouched (minimum_size keeps them out).
     if local:
         return auth.LocalCallerMiddleware(GZipMiddleware(app, minimum_size=2048))
     return auth.with_mcp_cors(
         auth.BearerAuthMiddleware(GZipMiddleware(app, minimum_size=2048),
                                   protected=("/mcp", "/api"),
-                                  open_paths=("/api/login",),
                                   resource_metadata_url=resource_metadata_url))
 
 
@@ -584,8 +504,7 @@ def main() -> None:
     serve_p.add_argument("--host", default=None)
     serve_p.add_argument("--port", type=int, default=8642)
     serve_p.add_argument("--local", action="store_true",
-                         help="single-user mode: bind to 127.0.0.1, no FronyAuth, no credentials "
-                              "— the dashboard opens without a login")
+                         help="single-user mode: bind to 127.0.0.1, no FronyAuth, no credentials")
     serve_p.add_argument("--public-url", default=os.environ.get("FRONYBOARD_PUBLIC_URL") or None,
                          help="this server's public HTTPS origin, e.g. https://board.frony.app "
                               "(enables OAuth for hosted MCP clients); default: FRONYBOARD_PUBLIC_URL")

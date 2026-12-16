@@ -4,8 +4,8 @@ One database under the data root (default %LOCALAPPDATA%/Frony/FronyBoard/data, 
 ~/.Frony/FronyBoard/data where LOCALAPPDATA is unset; override with AIRA_DATA_DIR):
 
     fronyboard.db
-    ├── projects(key, status, roadmap)      roadmap = the whole roadmap record as JSON
-    └── periods(key, name, data)            data = one period record (tasks + result)
+    ├── projects(key, status, roadmap)      roadmap = the whole project record as JSON
+    └── periods(key, name, data)            data = one period record (its tasks)
 
 The records are the same dicts the YAML files held until v0.24 — a document store, not a
 relational one — so the service layer and the validation gate work on `ProjectState`
@@ -132,11 +132,7 @@ def touch_meta(record: dict) -> None:
 
 @dataclass
 class PeriodState:
-    data: dict  # {"tasks": [...], "result": str (once closed)}
-
-    @property
-    def has_result(self) -> bool:
-        return bool(self.data.get("result"))
+    data: dict  # {"tasks": [...]}; a pre-AIR-102 "result" (retrospective) is kept, not read
 
 
 @dataclass
