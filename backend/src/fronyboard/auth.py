@@ -1,41 +1,16 @@
 """HTTP bearer auth for the FronyBoard server — delegation to FronyAuth since AIR-056.
 
 API keys and OAuth tokens are issued and judged by FronyAuth (see fauth.py for
-the client and its configuration); FronyBoard no longer reads auth.yaml/oauth.yaml.
-The only credential that stays local is the dashboard session token, which
-lives in this process's memory and never leaves the machine.
+the client and its configuration); FronyBoard holds no credential of its own.
 """
 
 from __future__ import annotations
 
 import json
-import secrets
 
 from starlette.middleware.cors import CORSMiddleware
 
 from . import fauth, log
-
-# Dashboard sessions are held in memory only — a server restart signs everyone out.
-_sessions: dict[str, str] = {}  # token -> username
-
-
-def create_session(username: str = "admin") -> str:
-    token = "fbsession_" + secrets.token_hex(24)
-    _sessions[token] = username
-    return token
-
-
-def session_user(token: str | None) -> str | None:
-    return _sessions.get(token or "")
-
-
-def verify_session(token: str | None) -> bool:
-    return bool(token) and token in _sessions
-
-
-def drop_session(token: str | None) -> None:
-    _sessions.pop(token or "", None)
-
 
 def with_mcp_cors(app):
     """Answer browser CORS on /mcp only. claude.ai's web app probes a connector
@@ -56,10 +31,9 @@ class BearerAuthMiddleware:
     """Pure ASGI middleware: reject HTTP requests without a valid credential.
 
     Only paths starting with one of `protected` require a credential (default:
-    all) — the FronyBoard static files stay open while /mcp and /api stay keyed.
-    `open_paths` are exact-match exceptions inside protected space (the login
-    endpoint). A bearer token may be a dashboard session token (checked locally)
-    or an API key / OAuth access token (judged by FronyAuth). When FronyAuth is
+    all) — /mcp and /api stay keyed while the RFC 9728 metadata stays open.
+    `open_paths` are exact-match exceptions inside protected space. A bearer token
+    is an API key or an OAuth access token, judged by FronyAuth. When FronyAuth is
     unreachable the answer is 503, never 401 — a client must not conclude its
     key was revoked because the auth server blinked.
 
@@ -87,16 +61,13 @@ class BearerAuthMiddleware:
                 break
         token = auth_header[7:] if auth_header.lower().startswith("bearer ") else None
         client = scope.get("client") or ("?", 0)
-        if verify_session(token):
-            caller = f"session:{session_user(token)}"
-        else:
-            try:
-                caller = await fauth.verify(token)
-            except fauth.Unavailable as e:
-                log.event("ERROR", "auth", "fauth_unavailable", ip=str(client[0]), path=path,
-                          error=str(e))
-                await self._reject(send, 503, "auth service unavailable — try again shortly")
-                return
+        try:
+            caller = await fauth.verify(token)
+        except fauth.Unavailable as e:
+            log.event("ERROR", "auth", "fauth_unavailable", ip=str(client[0]), path=path,
+                      error=str(e))
+            await self._reject(send, 503, "auth service unavailable — try again shortly")
+            return
         if caller is None:
             log.event("WARNING", "auth", "key_rejected", ip=str(client[0]), path=path,
                       prefix=(token or "")[:9] or None)

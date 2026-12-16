@@ -68,11 +68,7 @@ runs, `fronyboard.exe` in the venv is locked and sync fails with `os error 32`
 ("file in use"), leaving the old version installed. The script handles this;
 doing it by hand, stop first.
 
-Verify: `GET /api/server` should report the new version (or open the dashboard
-menu drawer — ☰ top-left — and check the version under the logo).
-
-The frontend needs no build step on the server — `frontend/dist` is committed,
-and the backend serves it from the checkout.
+Verify: `GET /api/server` (with a bearer key) should report the new version.
 
 ### One-time switch at the first deploy of v0.28.0 (AIR-074)
 
@@ -101,15 +97,12 @@ The task is registered to start at boot and re-checked every 10 minutes
 while the server is running). It has no execution time limit and is allowed
 on battery. The laptop is set so closing the lid does nothing and it never
 sleeps on AC; Fast Startup is off so a power-on counts as a boot. If the
-dashboard is still unreachable, check:
+server is still unreachable, check:
 
 ```powershell
 schtasks /Query /TN "FronyBoard Server" /FO LIST   # Status should be Running
 powershell -NoProfile -File scripts\deploy.ps1   # restart it if not (no -Tag = restart only)
 ```
-
-A restart (reboot or task restart) clears all dashboard sessions — everyone
-signs in again. API keys are unaffected.
 
 ## Hosted MCP clients (Cloudflare Tunnel + OAuth)
 
@@ -122,9 +115,9 @@ managed there, not in this repo):
     https://board.frony.app  -> http://127.0.0.1:8642  (FronyBoard: /mcp and its resource metadata only)
     https://auth.frony.app   -> http://127.0.0.1:8640  (FronyAuth: OAuth issuer + approval page)
 
-The dashboard and `/api` are not published (2026-10-24). The tunnel's rule for
+`/api/server` is not published (2026-10-24). The tunnel's rule for
 `board.frony.app` matches only `/mcp` and `/.well-known/oauth-protected-resource[/mcp]`,
-and every other path answers 404, so people open the dashboard over the tailnet.
+and every other path answers 404; the version probe is reached over the tailnet.
 
 The OAuth authorization server is **FronyAuth** (project-auth, `:8640`) since
 v0.18.0. FronyBoard publishes its own RFC 9728 resource metadata (v0.34.0 —
@@ -139,7 +132,7 @@ Both come from `FRONYBOARD_PUBLIC_URL` + `FRONYBOARD_PUBLIC_AUTH_URL` in
 `fronyboard-server.cmd`. A 401 on `/mcp` carries
 `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"`;
 the app fetches that document, registers at FronyAuth, sends the browser to the
-approval page (dashboard login) and exchanges the code for tokens. Access tokens
+approval page (FronyAuth's login) and exchanges the code for tokens. Access tokens
 last 24 h and refresh silently for 90 days; after that the app asks for the login
 again. Clients, grants and the login lockout are FronyAuth's (project-auth docs).
 
@@ -153,13 +146,12 @@ curl -i -X OPTIONS https://board.frony.app/mcp                          # prefli
 
 ## API keys
 
-Preferred: the dashboard **Settings** screen (list, issue, revoke) — requires
-the dashboard login; API keys themselves cannot manage keys. Since v0.18.0 the
-dashboard proxies these to FronyAuth's /keys API. CLI equivalent on the server
-(project-auth checkout):
+Keys are issued and revoked only with the `fauth` CLI on the FronyAuth server
+(project-auth checkout); API keys themselves cannot manage keys:
 
 ```powershell
 uv run fauth keygen <machine-name>   # prints the key once
+uv run fauth revoke <machine-name>   # cuts that machine off
 ```
 
 Keys sit in the Frony-wide registry `C:\Users\<user>\AppData\Local\Frony\auth.yaml`,
@@ -172,10 +164,10 @@ machine off immediately. A key cannot be shown again —
 if one is lost, revoke it and issue a new one. Note `fronyboard serve` refuses to
 start with zero keys, so the first key always comes from the CLI.
 
-## Dashboard login
+## FronyAuth login
 
-Reset (or create) the admin credential on the server (FronyAuth owns it since
-v0.18.0 — project-auth checkout):
+The hosted apps' OAuth approval page asks for FronyAuth's admin credential. Reset (or
+create) it on the server (project-auth checkout):
 
 ```powershell
 uv run fauth admin <username>        # prompts for the password without echo
@@ -186,7 +178,7 @@ There is one credential; setting it replaces the previous one.
 ## Backup
 
 Everything lives in the data root (`C:\Users\<user>\AppData\Local\Frony\FronyBoard\data`,
-as set via `AIRA_DATA_DIR` in the launcher script): `fronyboard.db` (all plan data; copy it
+as set via `AIRA_DATA_DIR` in the launcher script): `fronyboard.db` (all project and task data; copy it
 with its `-wal` / `-shm` siblings, or run `sqlite3 fronyboard.db ".backup out.db"` for a
 consistent snapshot while the server runs) and `auth.yaml` (admin hash) — plus the Frony-wide
 files one level up, `Frony\auth.yaml` (API keys) and `Frony\oauth.yaml` (hosted-app
@@ -200,21 +192,19 @@ backup; delete it when you no longer want it.
 |---|---|---|
 | `uv sync` fails with `os error 32` | server still running while syncing — `schtasks /End` returns before the python child actually exits | wait until no `fronyboard serve` process remains (`Get-CimInstance Win32_Process` filtered on the command line; force-stop after ~20s), then sync and `/Run`. A `/Run` while the old process lives is silently ignored (`IgnoreNew`), so the old version keeps serving |
 | `git checkout vX.Y.Z` refuses ("local changes") | `uv sync` dirtied `backend/uv.lock` | `git checkout -- backend/uv.lock`, then check out the tag |
-| everyone logged out of the dashboard | server restarted — sessions are in-memory | sign in again; expected |
 | every request answers 503 "auth service unavailable" | FronyAuth down or `FRONY_SERVICE_KEY`/`FRONY_AUTH_URL` wrong in `fronyboard-server.cmd` | check `GET :8640/health`, restart FronyAuth on the Pi (`sudo systemctl restart fronyauth`), verify the launcher env |
 | `fauth serve` exits with "no API keys yet" | fresh registry | `uv run fauth keygen <name>` once, then start |
-| task-panel timestamps show `UTC+9` instead of `KST` (or a wrong zone) | the SYSTEM account's locale gives no short zone name / a different zone | set `FRONYBOARD_TZ=Asia/Seoul` in the launcher script next to `AIRA_DATA_DIR` |
+| `create_task` files work under the wrong quarter, or `/api/server` reports `UTC+9` instead of `KST` | the SYSTEM account's locale gives no short zone name / a different zone | set `FRONYBOARD_TZ=Asia/Seoul` in the launcher script next to `AIRA_DATA_DIR` |
 | server starts with empty data (all projects gone) | task runs as SYSTEM, whose `%LOCALAPPDATA%` is the system profile — the default root resolved elsewhere | set `AIRA_DATA_DIR` to the absolute data path in the launcher script |
 | server dead after closing the lid / after ~3 days | laptop slept on lid close, or the task's default 72h execution limit killed it | lid action = do nothing (`powercfg`), `ExecutionTimeLimit 0`, 10-minute watchdog trigger — all applied; re-check with `Get-ScheduledTask` if the task is ever re-created |
-| dashboard loads but data errors | version mismatch: old backend serving a newer dist (or vice versa) after a partial deploy | redo the deploy sequence — checkout and sync must both complete |
 
 ## Logs
 
 Two JSON Lines files under `%LOCALAPPDATA%\Frony\FronyBoard\logs` (next to the data
 root; `FRONYBOARD_LOG_DIR` overrides), rotated daily and gzipped:
 
-- `server.jsonl` — boot/shutdown, login and key events, HTTP 4xx/5xx (a 401 only as its
-  `key_rejected` / `login_failed` event), rejected tool
+- `server.jsonl` — boot/shutdown, HTTP 4xx/5xx (a 401 only as its `key_rejected`
+  event), rejected tool
   calls, unhandled exceptions with `trace`. **Look here first when something is wrong.**
 - `tools.jsonl` — one line per MCP tool call (who — key and client —, what, which record,
   ms, ok, warnings).

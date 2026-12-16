@@ -23,15 +23,8 @@ def test_full_lifecycle():
     assert done["from"] == "in_progress"
     task_after = service.list_tasks(key)["tasks"][0]
     assert "completed_at" in task_after["meta"]
-
-    closed = service.close_period(key, "2026Q3", "# 2026Q3 result\n\n- shipped")
-    assert closed["closed"] == "2026Q3"
     assert service.validate(key)["ok"]
-
-    status = service.get_status(key)
-    assert status["periods"]["2026Q3"]["milestone_status"] == "done"
-    assert status["periods"]["2026Q3"]["task_counts"] == {"done": 1}
-    assert status["periods"]["2026Q3"]["closed"] is True
+    assert service.get_status(key)["task_counts"] == {"done": 1}
 
 
 def test_period_is_one_record():
@@ -43,20 +36,10 @@ def test_period_is_one_record():
     assert [t["id"] for t in data["tasks"]] == ["DLY-001"]
 
 
-def test_close_period_stores_result_in_period_record():
-    key = bootstrap()
-    service.close_period(key, "2026Q3", "# result\n\n- fine")
-    data = store.load_state(key).periods["2026Q3"].data
-    assert data["result"].startswith("# result")
-    assert service.get_status(key)["periods"]["2026Q3"]["closed"] is True
-
-
 def test_task_ids_are_global_sequence_across_periods():
     key = bootstrap()
     service.create_task(key, "2026Q3", title="a")
     service.create_task(key, "2026Q3", title="b")
-    service.upsert_milestone(key, "2026", "Q4", goal="v2", status="planned")
-    service.open_period(key, "2026Q4")
     assert service.create_task(key, "2026Q4", title="c")["task_id"] == "DLY-003"
 
 
@@ -72,25 +55,14 @@ def test_invalid_mutations_are_rejected_and_not_written(data_root):
     assert service.list_tasks(key)["tasks"][0]["status"] == "todo"
 
 
-def test_close_period_requires_tasks_finished():
-    key = bootstrap()
-    service.create_task(key, "2026Q3", title="open work")
-    with pytest.raises(service.FronyBoardError, match="open tasks"):
-        service.close_period(key, "2026Q3", "# result")
-    service.transition_task(key, "DLY-001", "blocked")
-    service.close_period(key, "2026Q3", "# result")
-
-
 def test_guardrails():
     key = bootstrap()
     with pytest.raises(service.FronyBoardError, match="already exists"):
         service.create_project(key)
     with pytest.raises(service.FronyBoardError, match="uppercase"):
         service.create_project("dly")
-    with pytest.raises(service.FronyBoardError, match="already open"):
-        service.open_period(key, "2026Q3")
-    with pytest.raises(service.FronyBoardError, match="must look like"):
-        service.open_period(key, "2026-Q1")
+    with pytest.raises(service.FronyBoardError, match="must look like 2026Q3"):
+        service.create_task(key, "2026-Q1", title="x")
     with pytest.raises(service.FronyBoardError, match="not found"):
         service.transition_task(key, "DLY-999", "done")
     service.create_task(key, "2026Q3", title="x")
@@ -205,15 +177,7 @@ def test_cancelled_hidden_by_default_but_queryable():
     assert [t["id"] for t in service.list_tasks(key)["tasks"]] == ["DLY-001"]
     assert service.list_tasks(key, include_cancelled=True)["count"] == 2
     assert [t["id"] for t in service.list_tasks(key, status="cancelled")["tasks"]] == ["DLY-002"]
-    assert service.get_status(key)["periods"]["2026Q3"]["task_counts"] == \
-        {"todo": 1, "cancelled": 1}
-
-
-def test_close_period_accepts_cancelled_tasks():
-    key = bootstrap()
-    service.create_task(key, "2026Q3", title="abandoned")
-    service.transition_task(key, "DLY-001", "cancelled", reason="descoped")
-    service.close_period(key, "2026Q3", "# result")
+    assert service.get_status(key)["task_counts"] == {"todo": 1, "cancelled": 1}
 
 
 def test_restoring_cancelled_task_clears_reason():
@@ -242,63 +206,31 @@ def test_lifecycle_timestamps():
     assert service.validate(key)["ok"]
 
 
-def test_create_task_needs_nothing_but_an_open_period():
+def test_create_task_needs_nothing_but_a_title():
     key = bootstrap()
-    service.create_task(key, "2026Q3", title="straight after open_period")
+    service.create_task(key, "2026Q3", title="just a title")
     task = service.get_task("DLY-001")["task"]
-    assert task == {"period": "2026Q3", "id": "DLY-001", "title": "straight after open_period",
+    assert task == {"period": "2026Q3", "id": "DLY-001", "title": "just a title",
                     "status": "todo", "meta": task["meta"]}
 
 
-def test_create_task_opens_the_current_quarter_without_a_plan():
-    """AIR-095: a bare project takes a task — no overview, no milestone, no open_period."""
+def test_create_task_files_under_the_current_quarter_by_default():
     service.create_project("NEW")
-    created = service.create_task("NEW", "2026Q3", title="first")
-    assert created["opened"] == "2026Q3" and created["task_id"] == "NEW-001"
-
-    period = service.get_status("NEW")["periods"]["2026Q3"]
-    assert period["goal"] is None and period["milestone_status"] == "active"
-    assert "opened" not in service.create_task("NEW", "2026Q3", title="second")
+    created = service.create_task("NEW", title="first")
+    assert created == {"task_id": "NEW-001", "period": "2026Q3", "status": "todo"}
+    assert service.create_task("NEW", title="second")["period"] == "2026Q3"
     assert service.validate("NEW") == {"ok": True, "errors": [], "warnings": []}
-    assert service.list_projects()["projects"][0]["summary"]["open_periods"] == ["2026Q3"]
+    assert "open_periods" not in service.list_projects()["projects"][0]["summary"]
 
 
-def test_create_task_opens_no_other_quarter(monkeypatch):
+def test_create_task_under_another_quarter_creates_its_period():
+    """AIR-102: any well-formed quarter is a label; its record appears with its first task."""
     key = bootstrap()
-    monkeypatch.setattr(service, "current_period", lambda: "2026Q4")
-    with pytest.raises(service.FronyBoardError,
-                       match=r"has no period 2027Q1 .*opens only the current quarter \(2026Q4\)"):
-        service.create_task(key, "2027Q1", title="x")
-    assert service.create_task(key, "2026Q4", title="y")["opened"] == "2026Q4"
-    assert service.create_task(key, "2026Q3", title="z")["period"] == "2026Q3"
-
-
-def test_opening_the_quarter_activates_its_planned_milestone(monkeypatch):
-    key = bootstrap()
-    service.upsert_milestone(key, "2026", "Q4", goal="v2", status="planned")
-    monkeypatch.setattr(service, "current_period", lambda: "2026Q4")
-    service.create_task(key, "2026Q4", title="x")
-    assert service.get_status(key)["periods"]["2026Q4"]["milestone_status"] == "active"
-    assert service.get_roadmap(key)["roadmap"]["years"]["2026"]["milestones"]["Q4"]["status"] == "active"
-
-
-def test_a_milestone_added_to_an_open_quarter_starts_active():
-    service.create_project("NEW")
-    service.create_task("NEW", "2026Q3", title="x")
-    service.set_overview("NEW", "2026", goal="ship")
-    added = service.upsert_milestone("NEW", "2026", "Q3", goal="MVP")
-    assert added["status"] == "active"
-    assert service.validate("NEW")["ok"]
-
-
-def test_a_period_without_a_milestone_opens_and_closes():
-    key = bootstrap()
-    assert service.open_period(key, "2026Q1") == {"opened": "2026Q1", "milestone_status": None}
-    service.create_task(key, "2026Q1", title="old work")
-    service.transition_task(key, "DLY-001", "done", check="seen")
-    service.close_period(key, "2026Q1", "# done")
-    period = service.get_status(key)["periods"]["2026Q1"]
-    assert period["closed"] is True and period["milestone_status"] == "done"
+    made = service.create_task(key, "2027Q1", title="later work")
+    assert made == {"task_id": "DLY-001", "period": "2027Q1", "status": "todo"}
+    assert sorted(store.load_state(key).periods) == ["2026Q3", "2027Q1"]
+    assert service.create_task(key, "2025Q4", title="past work")["period"] == "2025Q4"
+    assert [t["id"] for t in service.list_tasks(key, period="2027Q1")["tasks"]] == ["DLY-001"]
     assert service.validate(key)["ok"]
 
 
@@ -312,26 +244,31 @@ def test_clean_content_folds_to_one_line_and_clears_when_empty():
 
 def test_get_status_is_the_resume():
     key = bootstrap()
+    service.update_project(key, description="a diary app, one paragraph", repo="me/dailying")
     service.create_task(key, "2026Q3", title="a")                       # todo
     service.create_task(key, "2026Q3", title="b", depends_on=["DLY-001"])  # blocked, waiting
     service.create_task(key, "2026Q3", title="c", content="one line", tags=["ui"])
     service.create_task(key, "2026Q3", title="d")
+    service.create_task(key, "2026Q4", title="e")                       # another quarter
     service.transition_task(key, "DLY-002", "blocked")
     service.transition_task(key, "DLY-003", "in_progress", branch="feat/DLY-003/c")
     service.transition_task(key, "DLY-004", "in_progress")
     service.transition_task(key, "DLY-004", "done", check="pytest -q: green")
 
     status = service.get_status(key)
-    assert status["overview"]["goal"] == "ship it"
-    assert "meta" not in status["overview"]
-    period = status["periods"]["2026Q3"]
-    assert period["task_counts"] == {"todo": 1, "blocked": 1, "in_progress": 1, "done": 1}
-    assert [t["id"] for t in period["open_tasks"]] == ["DLY-003", "DLY-002", "DLY-001"]
-    assert period["open_tasks"][0] == {"id": "DLY-003", "title": "c", "status": "in_progress",
-                                       "tags": ["ui"], "branch": "feat/DLY-003/c",
-                                       "content": "one line"}
-    assert period["open_tasks"][1]["waiting_on"] == ["DLY-001"]
-    assert "waiting_on" not in period["open_tasks"][2]
+    assert set(status) == {"key", "name", "description", "repo", "status", "task_counts",
+                           "open_tasks", "recent_done"}
+    assert (status["key"], status["name"], status["status"]) == ("DLY", "Dailying", "active")
+    assert status["description"] == "a diary app, one paragraph"
+    assert status["repo"] == "me/dailying"
+    assert status["task_counts"] == {"todo": 2, "blocked": 1, "in_progress": 1, "done": 1}
+    open_tasks = status["open_tasks"]
+    assert [t["id"] for t in open_tasks] == ["DLY-003", "DLY-002", "DLY-001", "DLY-005"]
+    assert open_tasks[0] == {"id": "DLY-003", "title": "c", "status": "in_progress",
+                             "tags": ["ui"], "branch": "feat/DLY-003/c", "content": "one line"}
+    assert open_tasks[1]["waiting_on"] == ["DLY-001"]
+    assert "waiting_on" not in open_tasks[2]
+    assert [t["id"] for t in status["recent_done"]] == ["DLY-004"]
 
 
 def test_done_requires_a_check_and_reopening_drops_it():
@@ -410,34 +347,15 @@ def test_update_project_renames():
     assert service.list_projects()["projects"][0]["name"] == "FronyBoard"
 
 
-def test_unknown_period_names_the_ones_that_exist():
-    """A closed period is still a period — the only way to miss is a name that never existed."""
+def test_period_filters_take_any_well_formed_quarter():
+    """A period is a label: an unused quarter matches nothing, a malformed one is refused."""
     key = bootstrap()
+    assert service.list_tasks(key, period="2026Q4")["count"] == 0
     for call in (lambda p: service.list_tasks(key, period=p),
                  lambda p: service.create_task(key, p, title="x"),
-                 lambda p: service.close_period(key, p, "# r"),
-                 lambda p: service.get_retrospective(key, p)):
-        with pytest.raises(service.FronyBoardError, match=r"has no period 2026Q4 \(it has: 2026Q3\)"):
-            call("2026Q4")
-        with pytest.raises(service.FronyBoardError, match="has no period|must look like"):
+                 lambda p: service.search_tasks("dly", period=p)):
+        with pytest.raises(service.FronyBoardError, match="must look like 2026Q3"):
             call("2026-Q3")
-
-    # a closed period still answers
-    service.close_period(key, "2026Q3", "# done")
-    assert service.list_tasks(key, period="2026Q3")["count"] == 0
-
-
-def test_get_retrospective_and_rewrite():
-    key = bootstrap()
-    with pytest.raises(service.FronyBoardError, match="not closed"):
-        service.get_retrospective(key, "2026Q3")
-    first = service.close_period(key, "2026Q3", "# v1")
-    assert first["rewritten"] is False
-    assert service.get_retrospective(key, "2026Q3")["result"] == "# v1"
-    second = service.close_period(key, "2026Q3", "# v2 — revised")
-    assert second["rewritten"] is True
-    assert service.get_retrospective(key, "2026Q3")["result"] == "# v2 — revised"
-    assert service.validate(key)["ok"]
 
 
 def test_project_meta_fields_and_archive():
@@ -476,3 +394,40 @@ def test_create_project_stamps_meta_and_legacy_roadmap_still_valid():
     old = [x for x in service.list_projects()["projects"] if x["key"] == key][0]
     assert old["status"] == "active" and old["meta"] is None
     assert service.validate(key)["errors"] == []
+
+
+def test_a_store_from_the_planning_era_still_loads_and_takes_tasks():
+    """AIR-102 drops planning without migrating: roadmap years and closed periods written
+    by the old version stay in the store untouched, and the project keeps working."""
+    key = bootstrap()
+    service.create_task(key, "2026Q3", title="old work")
+    service.transition_task(key, "DLY-001", "done", check="shipped")
+    state = store.load_state(key)
+    created = store.now()
+    years = {"2026": {
+        "overview": {"goal": "ship it", "now": "build", "target": "v1",
+                     "checklist": [{"text": "design", "done": True}],
+                     "meta": {"created_at": created, "updated_at": created}},
+        "milestones": {
+            "Q2": {"goal": "spike", "status": "done", "meta": {"created_at": created, "updated_at": created}},
+            "Q3": {"goal": "MVP", "status": "done", "meta": {"created_at": created, "updated_at": created}},
+            "Q4": {"goal": "v2", "status": "planned", "meta": {"created_at": created, "updated_at": created}}}}}
+    state.roadmap["years"] = years
+    state.periods["2026Q3"].data["result"] = "# 2026Q3\n\n- shipped"
+    store.save_roadmap(state)
+    store.save_period(state, "2026Q3")
+
+    assert service.validate(key) == {"ok": True, "errors": [], "warnings": []}
+    status = service.get_status(key)
+    assert "overview" not in status and "periods" not in status
+    assert status["task_counts"] == {"done": 1}
+
+    # a closed period still takes new work; nothing refuses it
+    assert service.create_task(key, "2026Q3", title="late fix")["task_id"] == "DLY-002"
+    service.transition_task(key, "DLY-002", "in_progress")
+    service.update_project(key, description="still here")
+
+    after = store.load_state(key)
+    assert after.roadmap["years"] == years                      # untouched
+    assert after.periods["2026Q3"].data["result"] == "# 2026Q3\n\n- shipped"
+    assert [t["id"] for t in after.periods["2026Q3"].data["tasks"]] == ["DLY-001", "DLY-002"]

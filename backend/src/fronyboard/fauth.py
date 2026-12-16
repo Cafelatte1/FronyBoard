@@ -2,9 +2,8 @@
 
 Since AIR-056 FronyBoard no longer reads auth.yaml/oauth.yaml itself: every bearer
 credential (API key or OAuth access token) is judged by FronyAuth's
-POST /introspect, the dashboard login by POST /admin/verify, and the Settings
-key management by its /keys API. The contract is FronyAuth's
-docs/introspection.md (project-auth repo).
+POST /introspect. The contract is FronyAuth's docs/introspection.md (project-auth
+repo); keys are issued and revoked there (`fauth keygen` / `fauth revoke`).
 
 Configuration (set in the launcher next to AIRA_DATA_DIR):
 
@@ -50,7 +49,7 @@ def _headers() -> dict:
 def _client() -> httpx.AsyncClient:
     """One client per event loop, reused across calls: building an AsyncClient costs
     ~200 ms on the home server (SSL context + CA bundle) while the request itself takes
-    ~30 ms, and a per-call client made every introspect and /keys round trip pay it (AIR-072).
+    ~30 ms, and a per-call client made every introspect round trip pay it (AIR-072).
     Keyed by loop so tests, which run one loop per test, never reuse a closed one."""
     global _http
     loop = asyncio.get_running_loop()
@@ -93,36 +92,6 @@ async def verify(token: str | None) -> str | None:
         caller, ttl = None, NEGATIVE_TTL
     _cache[digest] = (now + ttl, caller)
     return caller
-
-
-async def admin_verify(username: str, password: str, client_addr: str) -> tuple[int, dict]:
-    """Delegate a dashboard login; returns FronyAuth's (status, body) as-is."""
-    response = await _post("/admin/verify",
-                           {"username": username, "password": password, "client_addr": client_addr})
-    return response.status_code, response.json()
-
-
-async def keys() -> list[dict]:
-    try:
-        response = await _client().get(base_url() + "/keys", headers=_headers())
-    except httpx.HTTPError as e:
-        raise Unavailable(str(e))
-    if response.status_code != 200:
-        raise Unavailable(f"/keys answered {response.status_code}")
-    return response.json()["keys"]
-
-
-async def create_key(name: str) -> tuple[int, dict]:
-    response = await _post("/keys", {"name": name})
-    return response.status_code, response.json()
-
-
-async def delete_key(name: str) -> tuple[int, dict]:
-    try:
-        response = await _client().delete(base_url() + f"/keys/{name}", headers=_headers())
-    except httpx.HTTPError as e:
-        raise Unavailable(str(e))
-    return response.status_code, response.json()
 
 
 def clear_cache() -> None:

@@ -59,16 +59,19 @@ def test_tool_calls_land_in_tools_jsonl(logs):
 
 
 def test_warnings_returned_to_the_agent_are_counted(logs):
+    from fronyboard import store
     bootstrap("DLY")
+    state = store.load_state("DLY")
+    state.periods["stray"] = store.PeriodState(data={"tasks": []})   # the one warning left
+    store.save_period(state, "stray")
 
     async def run():
         async with Client(server.mcp) as c:
-            r = await c.call_tool("upsert_milestone", {"key": "DLY", "year": "2026", "quarter": "Q4",
-                                                       "goal": "x", "status": "planned"})
+            r = await c.call_tool("create_task", {"key": "DLY", "title": "x"})
             return json.loads(r.content[0].text)
 
     returned = anyio.run(run)["warnings"]
-    assert len(returned) == 1  # Q4 is planned but has no period yet
+    assert len(returned) == 1  # the period named "stray" is not YYYYQn
     assert _lines(logs / "tools.jsonl")[-1]["warnings"] == 1
 
 
@@ -114,6 +117,6 @@ def test_event_lines_have_fixed_shape(logs):
 
 
 def test_summarize_args_hides_prose():
-    out = log.summarize_args({"title": "x", "content": "abc", "goal": "", "branch": None, "status": "done",
-                              "result_markdown": "## 회고"})  # close_period's argument name
-    assert out == {"title": "x", "content_len": 3, "goal_len": 0, "status": "done", "result_markdown_len": 5}
+    out = log.summarize_args({"title": "x", "content": "abc", "description": "", "branch": None,
+                              "status": "done"})
+    assert out == {"title": "x", "content_len": 3, "description_len": 0, "status": "done"}

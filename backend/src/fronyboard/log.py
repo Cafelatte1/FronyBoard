@@ -34,8 +34,8 @@ from . import store
 logger.remove()
 
 # Free-text fields are logged as their length only: they are long, and they are
-# the user's planning prose, not telemetry.
-TEXT_FIELDS = {"content", "goal", "now", "next", "later", "result_markdown", "description"}
+# the user's prose, not telemetry.
+TEXT_FIELDS = {"content", "description"}
 
 _tz: datetime.tzinfo | None = None
 
@@ -121,9 +121,9 @@ def summarize_args(args: dict[str, Any]) -> dict[str, Any]:
 
 
 class InterceptHandler(logging.Handler):
-    """stdlib logging → server.jsonl. Access lines below 400 are dropped (the
-    dashboard polls every minute), and so is a 401 — the auth middleware and the login
-    route already log each one with its reason; everything else keeps its logger name."""
+    """stdlib logging → server.jsonl. Access lines below 400 are dropped, and so is a
+    401 — the auth middleware already logs each one with its reason; everything else
+    keeps its logger name."""
 
     def emit(self, record: logging.LogRecord) -> None:
         if record.name == "uvicorn.access":

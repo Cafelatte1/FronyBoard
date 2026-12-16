@@ -1,7 +1,9 @@
 # FronyBoard
 
-An MCP server that gives AI agents (Claude Code and friends) a first-class project
-tracker.
+An MCP server that gives AI agents (Claude Code and friends) a first-class task
+tracker. Agents are its only users: there is no web dashboard and no planning layer
+(roadmaps, milestones, retrospectives); goals live in other documents, and FronyBoard
+keeps the record of what was worked on, what was finished and what proved it.
 
 Where Jira is an issue tracker for humans behind a web UI, FronyBoard replaces each
 part with something an agent can use natively:
@@ -9,7 +11,7 @@ part with something an agent can use natively:
 | Jira | FronyBoard |
 |---|---|
 | Database | One SQLite file in a dedicated data directory |
-| Records | JSON documents (roadmap, period) + Markdown |
+| Records | JSON documents (project, quarter) |
 | API | MCP tools |
 | Workflow engine | Schema + rule validation, run as a gate before every write |
 | State transition | An MCP tool call (`transition_task`) |
@@ -69,16 +71,20 @@ FronyBoard-managed.
 
 ```
 fronyboard.db
-├── projects   one row per project (key e.g. DLY): the roadmap record —
-│              yearly overview (goal / now / target / checklist) + quarterly milestones
-└── periods    one row per opened period (e.g. 2026Q3): tasks ({KEY}-001, ...)
-               + `result` (retrospective, written when the period closes)
+├── projects   one row per project (key e.g. DLY): name, description, repo, status
+└── periods    one row per quarter label (e.g. 2026Q3): its tasks ({KEY}-001, ...)
 ```
 
-A project is two kinds of records — the roadmap, and one record per period. Both are
-JSON documents; the schema and the rules that guard it are in
+A project is its own record plus one record per quarter it has tasks in. Both are JSON
+documents; the schema and the rules that guard it are in
 `backend/src/fronyboard/validation.py`.
 
+- **The project `description` is its overview** — one paragraph in the user's language.
+  There is no roadmap any more (AIR-102).
+- **A period is a label, not a plan.** `create_task` files a task under the current
+  quarter (in `FRONYBOARD_TZ`, else the server's zone) unless `period` names another
+  quarter (`YYYYQn`), whose record is created on first use. Nothing opens or closes a
+  period, and no write is refused because of one.
 - **Task ids are a project-global sequence** (`DLY-042`) — they keep counting across
   periods and are never reused. They are the only link between FronyBoard and a codebase:
   use them in branch names (`feat/DLY-042/short-desc`) and record the branch on the task.
@@ -95,22 +101,20 @@ JSON documents; the schema and the rules that guard it are in
   only restate the plan: in a 12-session benchmark every task an agent wrote paraphrased its
   own title, because the note was fixed at create time and `update_task` was never called.
   Reopening a task drops its `check`; nothing is proven any more.
-- **Reference chain**: `period → roadmap milestone` (the quarter). That is the only one,
-  and the milestone is optional (v0.40.0, AIR-095): a period without one is valid, and its
-  tasks are checked like any other's.
-- **Statuses** — milestones: `planned | active | done`;
-  tasks: `todo | in_progress | done | blocked | cancelled`.
+- **Statuses** — tasks: `todo | in_progress | done | blocked | cancelled`;
+  projects: `active | paused | archived`.
 - **`cancelled` is the soft delete** — there is no hard delete. Cancelling requires a
   reason, keeps the record (and its id) forever, and hides the task from queries by
   default (`list_tasks` takes `include_cancelled`). `blocked` = may resume,
   `cancelled` = will not happen; transitioning a cancelled task restores it.
-- **Carry-over**: a task that outlives its period is not moved — recreate it in the next
-  period under a new id and note the mapping in the closing retrospective.
-- **`get_status` is the whole resume** — the overview, each period's open tasks, and
-  `recent_done`: the five most recently finished tasks with their `content`, their `check`
-  and when they completed. What is already built is what a cold session needs most, and
-  nobody makes a second call to find it (AIR-090). It is still a record of claims: the
-  board says what an agent reported, the code is the evidence.
+- **`get_status` is the whole resume** — the project's description, task counts, every
+  open task, and `recent_done`: the five most recently finished tasks with their `content`,
+  their `check` and when they completed. What is already built is what a cold session
+  needs most, and nobody makes a second call to find it (AIR-090). It is still a record
+  of claims: the board says what an agent reported, the code is the evidence.
+- **`summarize_work` looks back** — finished tasks in a quarter or a date range, counted
+  per project, tag and week, with their titles. A task counts when it is `done` and its
+  `completed_at` (else `updated_at`) falls in the window; archived projects are included.
 - **`depends_on`** on a task lists the earlier tasks it builds on (other projects allowed).
   It points backwards only — there is no forward index, because storing one direction and
   deriving the other read as inverted often enough to be worth dropping (v0.36.0, AIR-089).
@@ -121,73 +125,59 @@ JSON documents; the schema and the rules that guard it are in
   stamped by the server in naive UTC — `started_at` on the first `in_progress` transition,
   `completed_at` on `done` (and removed again if the task leaves `done`). Agents never
   write them.
-- **The `result` field closes a period** — the rest of the file holds only current
-  state, so the "why it turned out this way" lives there: judgment and reasons,
-  not counts. Its presence is what marks a period closed.
+- **Older stores keep their planning data.** Roadmap years (overviews, milestones) and
+  period retrospectives written before AIR-102 stay in the database untouched; nothing
+  reads them any more, and a store written by an older version loads and works as is.
 
 ## Tools
 
 | Area | Tools |
 |---|---|
-| Projects | `create_project`, `update_project`, `list_projects`, `get_roadmap`, `get_status`, `validate` |
-| Roadmap | `set_overview`, `set_check`, `upsert_milestone` |
-| Periods | `open_period`, `close_period`, `get_retrospective` |
-| Planning | `create_task`, `update_task`, `transition_task` |
-| Queries | `list_tasks`, `get_task`, `search_tasks`, `recent_activity` |
+| Projects | `create_project`, `update_project`, `list_projects`, `get_status`, `validate` |
+| Tasks | `create_task`, `update_task`, `transition_task` |
+| Queries | `list_tasks`, `get_task`, `search_tasks`, `summarize_work`, `recent_activity` |
 | Guide | `help` — the full usage guide as Markdown; the server instructions point to it |
 
 `update_task` and `transition_task` derive the project from the task id prefix
-(`DLY-042` → `DLY`), so their `key` parameter is optional. Re-calling
-`close_period` on a closed period rewrites its retrospective.
+(`DLY-042` → `DLY`), so their `key` parameter is optional.
 
 Typical flow:
 
 ```
 create_project
-→ create_task in_progress, branch feat/{id}/… (opens the current quarter)
-→ ... → transition_task done
-→ close_period (retrospective)
+→ create_task in_progress, branch feat/{id}/… (filed under the current quarter)
+→ ... → transition_task done, with check
+→ summarize_work (what was finished this quarter)
 ```
 
-Planning is optional, not a prerequisite. `create_task` opens the current quarter by
-itself (in `FRONYBOARD_TZ`, else the server's zone); `open_period` opens any other
-quarter, with or without a milestone. `set_overview` and `upsert_milestone` add the
-year's and the quarter's goals whenever there are some. A milestone added to an open
-quarter starts `active`; closing the quarter marks it `done`.
-
 Every mutation is validated before anything is written; invalid changes are rejected
-with the full error list. `close_period` refuses while tasks are still `todo` or
-`in_progress`. Writes are serialized per project, so concurrent clients cannot
-collide on ids or lose updates.
+with the full error list. Writes are serialized per project, so concurrent clients
+cannot collide on ids or lose updates.
 
 ## Self-hosting
 
 The same package also runs as an always-on HTTP server (`fronyboard serve`): MCP over
-streamable HTTP for every machine on your network, a read-only web dashboard for
-humans, API keys per device, and OAuth for the hosted Claude / ChatGPT apps.
-Authentication is delegated to [FronyAuth](https://github.com/Cafelatte1/project-auth),
-a separate service. None of it is needed for the stdio install above.
-To see the dashboard on your own machine without any of that, run `fronyboard serve --local`
-(loopback only, no login) and open http://127.0.0.1:8642.
+streamable HTTP for every machine on your network, API keys per device, and OAuth for
+the hosted Claude / ChatGPT apps. Authentication is delegated to
+[FronyAuth](https://github.com/Cafelatte1/project-auth), a separate service. None of it
+is needed for the stdio install above. `fronyboard serve --local` serves MCP over HTTP
+on the loopback interface with no credentials, for one machine.
 [docs/self-hosting.md](docs/self-hosting.md) covers the setup;
 [docs/operations.md](docs/operations.md) is the day-2 runbook.
 
 ## Development
 
 ```powershell
-uv run --directory backend pytest      # backend
-cd frontend; npm test                  # dashboard
+uv run --directory backend pytest
 ```
 
-The repo is a monorepo. `backend/src/fronyboard/` — `store.py` (SQLite, data root),
+The package lives in `backend/src/fronyboard/` — `store.py` (SQLite, data root),
 `validation.py` (schema gate), `service.py` (operations), `auth.py` (bearer
-middleware) + `fauth.py` (FronyAuth client), `log.py`, `web.py` (JSON API + static
-serving), `server.py` (MCP tool surface + CLI). `frontend/` — the dashboard (React +
-Vite), built to static files that the backend serves; its build output
-`frontend/dist` is committed so a server needs no Node toolchain.
+middleware) + `fauth.py` (FronyAuth client), `log.py`, `web.py` (the `/api/server`
+version probe), `server.py` (MCP tool surface + CLI).
 
 The three docs under [docs/](docs/) cover what the code cannot tell you — running
 this on your own machines:
 
-- [docs/self-hosting.md](docs/self-hosting.md) — running FronyBoard as a shared server: clients, dashboard, hosted apps, deploy
+- [docs/self-hosting.md](docs/self-hosting.md) — running FronyBoard as a shared server: clients, hosted apps, deploy
 - [docs/operations.md](docs/operations.md) — home server runbook

@@ -14,15 +14,7 @@ def _report(key):
     return validation.validate_state(store.load_state(key))
 
 
-def test_planned_milestone_without_period_file_is_a_warning():
-    key = bootstrap()
-    service.upsert_milestone(key, "2026", "Q4", goal="v2", status="planned")
-    report = _report(key)
-    assert not report.errors
-    assert any("planned period not opened yet: 2026Q4" in w for w in report.warnings)
-
-
-def test_period_without_a_milestone_is_valid_and_its_tasks_are_checked():
+def test_every_period_is_valid_and_its_tasks_are_checked():
     key = bootstrap()
     state = store.load_state(key)
     state.periods["2025Q1"] = store.PeriodState(data={"tasks": []})
@@ -35,34 +27,27 @@ def test_period_without_a_milestone_is_valid_and_its_tasks_are_checked():
     assert any("2025Q1 tasks[DLY-900]: missing title" in e for e in report.errors)
 
 
-def test_done_milestone_requires_result():
+def test_legacy_roadmap_years_and_results_are_not_checked():
+    """Planning data from before AIR-102 is inert: even a shape the old gate refused passes."""
     key = bootstrap()
     state = store.load_state(key)
-    state.roadmap["years"]["2026"]["milestones"]["Q3"]["status"] = "done"
+    state.roadmap["years"] = {"2026": {"milestones": {"Q4": {"goal": "v2", "status": "active"}}}}
+    state.periods["2026Q3"].data["result"] = "# closed"
     report = validation.validate_state(state)
-    assert any("retrospective closes a period" in e for e in report.errors)
-
-
-def test_active_milestone_without_period_file_is_an_error():
-    key = bootstrap()
-    state = store.load_state(key)
-    state.roadmap["years"]["2026"]["milestones"]["Q4"] = {
-        "goal": "v2", "status": "active", "meta": store.new_meta()}
-    report = validation.validate_state(state)
-    assert any("2026Q4 is active but its period record is missing" in e
-               for e in report.errors)
+    assert not report.errors and not report.warnings
 
 
 def test_meta_timestamps_must_be_ordered_naive_utc():
     key = bootstrap()
+    service.create_task(key, "2026Q3", title="x")
     state = store.load_state(key)
-    meta = state.roadmap["years"]["2026"]["overview"]["meta"]
+    meta = state.periods["2026Q3"].data["tasks"][0]["meta"]
     meta["updated_at"] = meta["created_at"] - datetime.timedelta(seconds=1)
     report = validation.validate_state(state)
     assert any("updated_at < meta.created_at" in e for e in report.errors)
 
     state = store.load_state(key)
-    meta = state.roadmap["years"]["2026"]["overview"]["meta"]
+    meta = state.periods["2026Q3"].data["tasks"][0]["meta"]
     meta["created_at"] = datetime.datetime.now(datetime.timezone.utc)
     report = validation.validate_state(state)
     assert any("carries a timezone" in e for e in report.errors)
