@@ -795,9 +795,13 @@ def _completed(t: dict):
 
 def summarize_work(period: str | None = None, since: str | None = None,
                    until: str | None = None, key: str | None = None, tag: str | None = None,
-                   titles: bool = True) -> dict:
+                   titles: bool | None = None) -> dict:
     """Finished work in a window, per project, tag and week. A task counts when it is done
-    and its completion time falls in the window; `created` counts the window's new tasks. Archived projects are included when they have work there."""
+    and its completion time falls in the window; `created` counts the window's new tasks.
+    Archived projects are included when they have work there. Titles come by default only
+    for one project: a quarter across every project runs past 100K characters with them."""
+    if titles is None:
+        titles = key is not None
     start, end = _window(period, since, until)
     lo, hi = _local_midnight(start), _local_midnight(end)
     if key is not None and not store.project_exists(key):

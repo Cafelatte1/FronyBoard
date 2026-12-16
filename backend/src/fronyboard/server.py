@@ -96,7 +96,7 @@ Call get_status once when you start on a project: the project's description, tas
 
 ## Looking back
 
-summarize_work answers "what was done this quarter / this month": finished tasks counted per project, tag and week, with their titles. Follow up with search_tasks or get_task for the detail of any one of them.
+summarize_work answers "what was done this quarter / this month": finished tasks counted per project, tag and week; with `key`, also their titles. Follow up with search_tasks or get_task for the detail of any one of them.
 
 ## What the board is worth
 
@@ -352,7 +352,7 @@ def search_tasks(query: str, key: str | None = None, status: str | None = None,
 @mcp.tool()
 def summarize_work(period: str | None = None, since: str | None = None,
                    until: str | None = None, key: str | None = None, tag: str | None = None,
-                   titles: bool = True) -> dict:
+                   titles: bool | None = None) -> dict:
     """Use it when the user asks what was done this quarter or this month, how much work went into each project, or for a work summary or statistics.
 
     Counts finished work in a time window. The window is the quarter `period` (YYYYQn), or
@@ -363,10 +363,13 @@ def summarize_work(period: str | None = None, since: str | None = None,
     work in the window.
 
     Returns `window` {from, to}, `total_done`, `by_project` sorted by most done first, each
-    with key, name, done, created (tasks opened in the window), by_tag and, while `titles` is
-    true, `tasks` [{id, title, completed}] newest first (at most 100 per project, then
+    with key, name, done, created (tasks opened in the window), by_tag and, when `titles` is
+    on, `tasks` [{id, title, completed}] newest first (at most 100 per project, then
     `truncated` says how many more), plus overall `by_tag` and `by_week` [{week_start
     (Monday), done}] for the weeks with finished work.
+
+    `titles` is on by default only with `key`: across every project the counts come alone,
+    so call again with `key` for one project's titles (or titles=true to force them).
 
     For the detail of a task, call get_task with its id, or search_tasks for a word.
     """

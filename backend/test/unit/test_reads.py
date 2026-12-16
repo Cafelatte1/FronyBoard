@@ -238,7 +238,7 @@ def _work():
 
 def test_summarize_work_counts_a_quarter_per_project_tag_and_week(utc):
     _work()
-    out = service.summarize_work()                   # the current quarter (pinned to 2026Q3)
+    out = service.summarize_work(titles=True)                 # the current quarter (pinned to 2026Q3)
     assert out["window"] == {"from": "2026-07-01", "to": "2026-10-01"}
     assert out["total_done"] == 3
     assert [(p["key"], p["done"]) for p in out["by_project"]] == [("DLY", 2), ("AIR", 1)]
@@ -254,13 +254,13 @@ def test_summarize_work_counts_a_quarter_per_project_tag_and_week(utc):
     assert out["by_week"] == [{"week_start": "2026-06-29", "done": 1},
                               {"week_start": "2026-08-10", "done": 1},
                               {"week_start": "2026-09-28", "done": 1}]
-    assert service.summarize_work(period="2026Q3") == out
+    assert service.summarize_work(period="2026Q3", titles=True) == out
     assert service.summarize_work(period="2026Q2")["total_done"] == 1
 
 
 def test_summarize_work_since_until_and_filters(utc):
     _work()
-    out = service.summarize_work(since="2026-06-30", until="2026-07-03")
+    out = service.summarize_work(since="2026-06-30", until="2026-07-03", titles=True)
     assert out["window"] == {"from": "2026-06-30", "to": "2026-07-03"}
     assert sorted(t["id"] for p in out["by_project"] for t in p["tasks"]) == ["DLY-001", "DLY-003"]
     # until is exclusive
@@ -273,6 +273,9 @@ def test_summarize_work_since_until_and_filters(utc):
     assert backend["by_tag"] == {"backend": 2}
     lean = service.summarize_work(titles=False)
     assert all("tasks" not in p for p in lean["by_project"]) and lean["total_done"] == 3
+    # titles come by default only for one project
+    assert all("tasks" not in p for p in service.summarize_work()["by_project"])
+    assert [t["id"] for t in only_air["by_project"][0]["tasks"]] == ["AIR-001"]
 
 
 def test_summarize_work_window_follows_the_server_zone(monkeypatch):
@@ -296,7 +299,7 @@ def test_summarize_work_falls_back_to_updated_at(utc):
     task["meta"].pop("completed_at")       # a record from before completed_at existed
     task["meta"]["updated_at"] = datetime.datetime(2026, 8, 1, 12)
     store.save_period(state, "2026Q3")
-    out = service.summarize_work(period="2026Q3")
+    out = service.summarize_work(period="2026Q3", key="DLY")
     assert out["total_done"] == 1
     assert out["by_project"][0]["tasks"][0]["completed"] == "2026-08-01T12:00:00"
 
@@ -307,7 +310,7 @@ def test_summarize_work_caps_titles_per_project(utc, monkeypatch):
     for n in range(1, 5):
         service.create_task("DLY", "2026Q3", title=f"t{n}")
         _finish("DLY", f"DLY-{n:03d}", datetime.datetime(2026, 7, n + 1))
-    entry = service.summarize_work()["by_project"][0]
+    entry = service.summarize_work(titles=True)["by_project"][0]
     assert entry["done"] == 4 and [t["id"] for t in entry["tasks"]] == ["DLY-004", "DLY-003"]
     assert entry["truncated"] == 2
 
