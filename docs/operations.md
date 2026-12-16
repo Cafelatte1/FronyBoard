@@ -154,15 +154,11 @@ uv run fauth keygen <machine-name>   # prints the key once
 uv run fauth revoke <machine-name>   # cuts that machine off
 ```
 
-Keys sit in the Frony-wide registry `C:\Users\<user>\AppData\Local\Frony\auth.yaml`,
-one level above the FronyBoard data root, so the same key opens every Frony
-service on this machine. The scheduled task runs as SYSTEM, whose
-`LOCALAPPDATA` is the system profile, so the launcher (`fronyboard-server.cmd`) pins
-both `AIRA_DATA_DIR` and `FRONY_AUTH_FILE` explicitly — any other Frony service
-started the same way must point at the same file. Revoking a key cuts that
-machine off immediately. A key cannot be shown again —
-if one is lost, revoke it and issue a new one. Note `fronyboard serve` refuses to
-start with zero keys, so the first key always comes from the CLI.
+FronyBoard keeps no key file: every bearer key and OAuth token is checked by FronyAuth's
+`/introspect`, which the server calls with its own `FRONY_SERVICE_KEY` at `FRONY_AUTH_URL`
+(both in the launcher), so the same key opens every Frony service it is scoped to. A verdict
+is cached for 60 seconds, so a revoked key stops working here within a minute. A key cannot
+be shown again — if one is lost, revoke it and issue a new one.
 
 ## FronyAuth login
 
@@ -180,9 +176,9 @@ There is one credential; setting it replaces the previous one.
 Everything lives in the data root (`C:\Users\<user>\AppData\Local\Frony\FronyBoard\data`,
 as set via `AIRA_DATA_DIR` in the launcher script): `fronyboard.db` (all project and task data; copy it
 with its `-wal` / `-shm` siblings, or run `sqlite3 fronyboard.db ".backup out.db"` for a
-consistent snapshot while the server runs) and `auth.yaml` (admin hash) — plus the Frony-wide
-files one level up, `Frony\auth.yaml` (API keys) and `Frony\oauth.yaml` (hosted-app
-clients/tokens). Copy `Frony\` and the backup is complete — the repo checkout is reproducible
+consistent snapshot while the server runs). An `auth.yaml` beside it is a leftover from
+before FronyAuth took over keys (AIR-056) and nothing reads it. Keys and OAuth clients belong
+to FronyAuth and are backed up with it. The repo checkout is reproducible
 from git and holds no state. `projects/` is the pre-v0.25 YAML tree, kept as a read-only
 backup; delete it when you no longer want it.
 

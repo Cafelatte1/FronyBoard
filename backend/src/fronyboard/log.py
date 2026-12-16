@@ -35,7 +35,7 @@ logger.remove()
 
 # Free-text fields are logged as their length only: they are long, and they are
 # the user's prose, not telemetry.
-TEXT_FIELDS = {"content", "description"}
+TEXT_FIELDS = {"content", "description", "check", "reason"}
 
 _tz: datetime.tzinfo | None = None
 

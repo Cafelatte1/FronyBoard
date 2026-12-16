@@ -120,3 +120,6 @@ def test_summarize_args_hides_prose():
     out = log.summarize_args({"title": "x", "content": "abc", "description": "", "branch": None,
                               "status": "done"})
     assert out == {"title": "x", "content_len": 3, "description_len": 0, "status": "done"}
+    notes = log.summarize_args({"task_id": "DLY-001", "status": "done", "check": "pytest: 9 passed",
+                                "reason": "superseded"})
+    assert notes == {"task_id": "DLY-001", "status": "done", "check_len": 16, "reason_len": 10}
