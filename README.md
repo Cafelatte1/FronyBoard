@@ -1,5 +1,7 @@
 # FronyBoard
 
+[![Cafelatte1/FronyBoard MCP server](https://glama.ai/mcp/servers/Cafelatte1/FronyBoard/badges/score.svg)](https://glama.ai/mcp/servers/Cafelatte1/FronyBoard)
+
 An MCP server that gives AI agents (Claude Code and friends) a first-class task
 tracker. Agents are its only users: there is no web dashboard and no planning layer
 (roadmaps, milestones, retrospectives); goals live in other documents, and FronyBoard
