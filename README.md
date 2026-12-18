@@ -47,9 +47,9 @@ talks to it over a pipe. No HTTP, no network, no credentials — `web.py` and
 relocate it. Logs (JSON Lines, one line per MCP tool call plus server events) go to
 the sibling `logs` folder — `FRONYBOARD_LOG_DIR` overrides.
 
-To share one FronyBoard between several machines, or to use it from the Claude and
-ChatGPT apps, run it as an HTTP server instead — see
-[docs/self-hosting.md](docs/self-hosting.md).
+To share one FronyBoard between several clients or machines, or to use it from the
+Claude and ChatGPT apps, run it as an HTTP server instead — see
+[Self-hosting](#self-hosting).
 
 ## Project setup
 
@@ -158,14 +158,37 @@ cannot collide on ids or lose updates.
 
 ## Self-hosting
 
-The same package also runs as an always-on HTTP server (`fronyboard serve`): MCP over
-streamable HTTP for every machine on your network, API keys per device, and OAuth for
-the hosted Claude / ChatGPT apps. Authentication is delegated to
-[FronyAuth](https://github.com/Cafelatte1/project-auth), a separate service. None of it
-is needed for the stdio install above. `fronyboard serve --local` serves MCP over HTTP
-on the loopback interface with no credentials, for one machine.
-[docs/self-hosting.md](docs/self-hosting.md) covers the setup;
-[docs/operations.md](docs/operations.md) is the day-2 runbook.
+The same package also runs as an always-on HTTP server, `fronyboard serve`: MCP over
+streamable HTTP at `/mcp`, so several clients share one board.
+
+**On one computer.** `--local` listens on `127.0.0.1:8642` with no credentials, and every
+MCP client on that computer (Claude Code, Codex CLI, Claude Desktop) can use it:
+
+```powershell
+uvx fronyboard serve --local
+claude mcp add --transport http FronyBoard http://127.0.0.1:8642/mcp
+```
+
+**Across machines, or from the Claude and ChatGPT apps.** Without `--local` the server
+listens on every interface (`--host` and `--port` change that) and every request must
+carry a bearer token. FronyBoard does not judge tokens itself; it asks an auth service
+you run:
+
+- `FRONY_AUTH_URL`: the service's base URL. FronyBoard posts `{"token": "…"}` to its
+  `/introspect`, and an answer of `{"active": true, "caller": "<name>"}` lets the
+  request in.
+- `FRONY_SERVICE_KEY`: FronyBoard's own key for that service, sent as
+  `Authorization: Bearer …`.
+
+When the auth service cannot be reached, requests get 503, never 401. The Claude and
+ChatGPT apps connect from the vendor's servers, so they also need a public HTTPS address
+for FronyBoard and an OAuth authorization server whose tokens that introspection
+accepts. Start the server with `--public-url` and `--public-auth-url` (or
+`FRONYBOARD_PUBLIC_URL` and `FRONYBOARD_PUBLIC_AUTH_URL`) and it publishes its OAuth
+resource metadata at `/.well-known/oauth-protected-resource/mcp`. Otherwise keep the
+server off the open internet: a private network such as a
+[Tailscale](https://tailscale.com/) tailnet is the simplest way to reach it from other
+machines.
 
 ## Development
 
@@ -175,11 +198,9 @@ uv run --directory backend pytest
 
 The package lives in `backend/src/fronyboard/` — `store.py` (SQLite, data root),
 `validation.py` (schema gate), `service.py` (operations), `auth.py` (bearer
-middleware) + `fauth.py` (FronyAuth client), `log.py`, `web.py` (the `/api/server`
+middleware) + `fauth.py` (token introspection client), `log.py`, `web.py` (the `/api/server`
 version probe), `server.py` (MCP tool surface + CLI).
 
-The three docs under [docs/](docs/) cover what the code cannot tell you — running
-this on your own machines:
-
-- [docs/self-hosting.md](docs/self-hosting.md) — running FronyBoard as a shared server: clients, hosted apps, deploy
-- [docs/operations.md](docs/operations.md) — home server runbook
+[docs/](docs/) holds the author's own setup as a worked example: a Windows home server,
+its clients and the hosted apps ([self-hosting](docs/self-hosting.md)) and its day-2
+runbook ([operations](docs/operations.md)).
