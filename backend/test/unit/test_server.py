@@ -246,3 +246,8 @@ def test_planning_tools_are_gone_and_summarize_work_is_listed():
 def test_summarize_work_error_says_what_to_drop():
     is_error, msg = _call("summarize_work", {"period": "2026Q3", "since": "2026-07-01"})
     assert is_error and "drop period" in msg and "drop since/until" in msg
+
+
+def test_an_unknown_project_is_named_in_the_answer():
+    is_error, msg = _call("get_status", {"key": "NOPE"})
+    assert is_error and "Unknown project 'NOPE'" in msg
