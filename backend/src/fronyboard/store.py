@@ -25,11 +25,17 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 DB_NAME = "fronyboard.db"
 
 # The cap on a task's one-line notes (`content`, `check`). 200 was too tight to say
 # anything the title did not already say, so agents paraphrased it (v0.39.0, AIR-091).
 MAX_CONTENT = 300
+
+
+class UnknownProject(ToolError, FileNotFoundError):
+    """A ToolError, so the agent reads which project was not found."""
 
 
 def frony_root() -> Path:
@@ -163,7 +169,7 @@ def load_state(key: str) -> ProjectState:
     with connect() as conn:
         row = conn.execute("SELECT roadmap FROM projects WHERE key = ?", (key,)).fetchone()
         if row is None:
-            raise FileNotFoundError(f"Unknown project '{key}' — not in {db_path()}")
+            raise UnknownProject(f"Unknown project '{key}' — not in {db_path()}")
         state = ProjectState(key=key, roadmap=loads(row[0]) or {})
         for name, data in conn.execute(
                 "SELECT name, data FROM periods WHERE key = ? ORDER BY name", (key,)):

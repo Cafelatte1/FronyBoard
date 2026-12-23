@@ -17,12 +17,14 @@ import re
 import threading
 import zoneinfo
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 from . import log, store, validation
 from .store import PeriodState, ProjectState
 
 
-class FronyBoardError(ValueError):
-    pass
+class FronyBoardError(ToolError, ValueError):
+    """A refusal the caller can act on: the MCP library passes on the text of a ToolError only."""
 
 
 _locks_guard = threading.Lock()
